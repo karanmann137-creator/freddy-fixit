@@ -679,6 +679,7 @@ export type Database = {
           hourly_rate: number | null
           id: string
           insurance_expiry: string | null
+          insurance_expiry_date: string | null
           insurance_provider: string | null
           jobs_dispatched: number
           license_number: string | null
@@ -703,6 +704,7 @@ export type Database = {
           stripe_payouts_enabled: boolean
           total_earned: number | null
           total_jobs: number | null
+          wcb_issued_date: string | null
           weekly_goal: number | null
           work_references: string | null
           work_type: string | null
@@ -720,6 +722,7 @@ export type Database = {
           hourly_rate?: number | null
           id: string
           insurance_expiry?: string | null
+          insurance_expiry_date?: string | null
           insurance_provider?: string | null
           jobs_dispatched?: number
           license_number?: string | null
@@ -744,6 +747,7 @@ export type Database = {
           stripe_payouts_enabled?: boolean
           total_earned?: number | null
           total_jobs?: number | null
+          wcb_issued_date?: string | null
           weekly_goal?: number | null
           work_references?: string | null
           work_type?: string | null
@@ -761,6 +765,7 @@ export type Database = {
           hourly_rate?: number | null
           id?: string
           insurance_expiry?: string | null
+          insurance_expiry_date?: string | null
           insurance_provider?: string | null
           jobs_dispatched?: number
           license_number?: string | null
@@ -785,6 +790,7 @@ export type Database = {
           stripe_payouts_enabled?: boolean
           total_earned?: number | null
           total_jobs?: number | null
+          wcb_issued_date?: string | null
           weekly_goal?: number | null
           work_references?: string | null
           work_type?: string | null
@@ -2515,6 +2521,9 @@ export type Database = {
         Row: {
           created_at: string
           dedupe_key: string | null
+          delivery_at: string | null
+          delivery_reason: string | null
+          delivery_status: string | null
           id: number
           job_id: string | null
           kind: string
@@ -2528,6 +2537,9 @@ export type Database = {
         Insert: {
           created_at?: string
           dedupe_key?: string | null
+          delivery_at?: string | null
+          delivery_reason?: string | null
+          delivery_status?: string | null
           id?: number
           job_id?: string | null
           kind: string
@@ -2541,6 +2553,9 @@ export type Database = {
         Update: {
           created_at?: string
           dedupe_key?: string | null
+          delivery_at?: string | null
+          delivery_reason?: string | null
+          delivery_status?: string | null
           id?: number
           job_id?: string | null
           kind?: string
@@ -3665,6 +3680,7 @@ export type Database = {
         Args: { p_event: string | null; p_job_id: string | null }
         Returns: undefined
       }
+      notify_suppressed: { Args: { p_type: string | null }; Returns: boolean }
       notify_user: {
         Args: {
           p_body: string | null
@@ -3767,6 +3783,7 @@ export type Database = {
       }
       prune_alert_throttle_log: { Args: never; Returns: undefined }
       prune_rate_limit_hits: { Args: never; Returns: undefined }
+      push_live: { Args: { p_user_id: string | null }; Returns: boolean }
       recompute_contractor_stats: {
         Args: { p_contractor: string | null }
         Returns: undefined
@@ -3923,7 +3940,9 @@ export type Database = {
       }
       set_weekly_goal: { Args: { p_goal: number }; Returns: undefined }
       shares_connection: { Args: { other: string }; Returns: boolean }
+      sms_account_blocked: { Args: { p_user_id: string | null }; Returns: string }
       sms_e164: { Args: { p_phone: string | null }; Returns: string }
+      sms_kind_allowed: { Args: { p_kind: string | null }; Returns: boolean }
       sms_log_write: {
         Args: {
           p_dedupe_key?: string | null
@@ -3939,6 +3958,14 @@ export type Database = {
         Returns: number
       }
       sms_month_usage: { Args: never; Returns: Json }
+      sms_record_delivery: {
+        Args: {
+          p_provider_sid: string | null
+          p_reason?: string | null
+          p_status: string | null
+        }
+        Returns: number
+      }
       sms_record_line_type: {
         Args: { p_line_type: string | null; p_phone: string | null }
         Returns: number

@@ -2,6 +2,11 @@
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
+-- ⚠️ HAND-PATCHED 2026-11-20 for 20261120_document_expiry_dates.sql only:
+--    contractors.insurance_expiry_date / .wcb_issued_date, and the expiry test added
+--    to get_contractor_directory() / get_contractor_profile(). A full regenerate pulls
+--    ~500KB through the assistant's context, so these two deltas were applied by hand
+--    and verified against the live database. Everything else is the 2026-11-12 dump.
 -- HAND-PATCHED 2026-11-16: the four terms-acceptance functions (accept_terms,
 -- admin_terms_tail, current_terms_version, terms_status) and the
 -- terms_acceptances table were inserted by hand, in the generator's exact
@@ -228,6 +233,8 @@
 --   setup_skipped  ARRAY _text  not null  default '{}'::text[]
 --   operates_alone  boolean  not null  default false
 --   gst_number  text
+--   insurance_expiry_date  date
+--   wcb_issued_date  date
 
 -- table deleted_account_flags   (RLS on)
 --   id  uuid  not null  default gen_random_uuid()
@@ -1579,3 +1586,35 @@ CREATE INDEX sms_log_user_idx ON public.sms_log USING btree (user_id, created_at
 
 -- cron jobs
 --   (none added; the SMS half registers no cron)
+
+
+-- ============================================================================
+-- ADDENDUM, hand-appended 2026-11-22. NOT produced by the snapshot query.
+-- Delivery receipts and channel arbitration. Read live from pg_catalog after
+-- applying 20261122_sms_delivery_tracking.sql and
+-- 20261122_sms_channel_arbitration.sql, not transcribed from the migrations.
+-- ============================================================================
+
+-- table sms_log  -- THREE COLUMNS ADDED, and the reason they are new columns
+-- rather than a mutation of `status` is the whole design:
+--   delivery_status  text                      -- the CARRIER's verdict
+--   delivery_at      timestamp with time zone
+--   delivery_reason  text                      -- Twilio ErrorCode + message
+--
+-- ⚠️ `status` MEANS WHAT WE DID AND IS FROZEN AT INSERT. Both indexes below are
+-- PARTIAL on status='sent', so the obvious implementation of a status callback
+-- (update sms_log set status='delivered') would silently drop the row out of
+-- BOTH: it frees the dedupe key for a second send of the same event, and it
+-- removes the message from the monthly cap count. Neither failure throws, and
+-- the symptom of the second one is an overrun bill.
+--   sms_log_dedupe_key_uniq  UNIQUE (dedupe_key) WHERE dedupe_key IS NOT NULL AND status='sent'
+--   sms_log_month_idx        (created_at DESC)   WHERE status='sent'
+
+-- indexes
+CREATE INDEX sms_log_provider_sid_idx ON public.sms_log USING btree (provider_sid) WHERE (provider_sid IS NOT NULL);
+
+-- platform_settings
+--   sms_from_number  seeded as '""'::jsonb -- an EMPTY string, deliberately. The
+--     owner sets it by hand after buying the number. send-sms reports a blank
+--     from-number as a named 503, never as "no consent", so the one manual step
+--     left cannot be mistaken for a consent problem.

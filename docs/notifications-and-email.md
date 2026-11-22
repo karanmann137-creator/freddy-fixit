@@ -164,3 +164,244 @@ Subscribe surfaces: footer form, and an un-prechecked CASL opt-in on both onboar
 
 ---
 
+
+## SMS — the third channel (built 2026-11-19 → 2026-11-22, **not armed**)
+
+**It is off, and the switch is the only thing holding it.** `platform_settings.sms_enabled`
+is false and `sms_effective_date` is **2026-12-03**, which is 14 days after the Privacy
+Policy §6.2 row was published — UA §12 / Privacy §14 promise 14 days' notice before an
+amendment takes effect, so flipping the switch early breaches the term that authorises the
+texting. `sms_send_allowed()` refuses on both, independently, before it looks at a person.
+**`sms_from_number` is also still an empty string**, and that is the one step only the owner
+can do: buy a Twilio 825 number — a **separate** one, not the WhatsApp line, which is
+hardcoded in `notify-admin`, `notify-accepted`, `chat` and `profile-updated` — complete A2P
+Brand & Campaign (or Persona) verification, set `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN`,
+set the from-number, and point the number's inbound webhook at `/functions/v1/sms-webhook`.
+
+**Why long-code SMS in Canada is a different animal from the US.** Canada never adopted
+10DLC, so provider-side registration buys no carrier trust at all: Bell, Rogers and Telus
+filter long-code A2P traffic **silently**, and Twilio's API says `delivered` while the
+carrier has dropped the message. The only place that fault is visible is the status
+callback, as **ErrorCode 30007**. That single fact is why the delivery-receipt path and
+health check 10 exist — without them, a platform-wide SMS blackout looks exactly like a
+quiet week.
+
+### The partial-index trap — read this before touching `sms_log`
+
+`sms_log_dedupe_key_uniq` is `UNIQUE (dedupe_key) WHERE dedupe_key is not null AND
+status='sent'`, and `sms_log_month_idx` is `(created_at DESC) WHERE status='sent'`. So the
+obvious implementation of a status callback — `update sms_log set status='delivered'` —
+**silently drops the row out of both**: it frees the dedupe key for a second send of the
+same event, and it removes the message from the monthly cap count. Nothing throws. The
+symptom of the first is a duplicate text; of the second, an overrun bill.
+
+**Hence: `status` means WHAT WE DID and is frozen at insert.** The carrier's verdict lives
+in the separate `delivery_status` / `delivery_at` / `delivery_reason` columns, written only
+by `sms_record_delivery()`, which also refuses to overwrite a terminal `delivered` /
+`undelivered` / `failed` (Twilio can deliver callbacks out of order, so a late `sent` must
+not undo a `delivered`). `blocked` and `failed` rows are logged with `status` set to those
+words precisely so they consume neither index.
+
+### One gate, and every send passes through it
+
+`sms_send_allowed(p_user_id, p_kind)` returns NULL when a text may go, else the
+plain-English reason — the same shape as `job_money_block()`, `role_change_block()` and
+`contract_ready()`. Order matters and is deliberate: authorisation, then **policy before
+people** (`sms_kind_allowed`, then `notify_suppressed`), then `sms_account_blocked()`, which
+holds platform state (`sms_enabled`, `sms_effective_date`), `push_live`, and the per-user
+facts (a number, consent, the number consent was recorded against still matching, a line
+type that can receive texts) and finishes on the monthly cap. A disallowed kind therefore
+costs zero row reads, and a refusal the person cannot change is never reported to them as a
+consent problem.
+
+**`sms_account_blocked(p_user_id)` is the per-account half, and it exists because splitting
+it fixed a bug that the gate itself could not show.** `sms_status()` fills its `blocked`
+field for the settings toggle, and it had been doing so by asking `sms_send_allowed(uid,
+null)` — which, from the moment the kind gate landed, answered *"This kind of update is not
+sent by text"* for **every** account, a correctly opted-in one included. The gate was right
+and the status read was wrong, and they were the same function. Both now read the same
+account facts and cannot drift, while the gate keeps its fail-closed NULL-kind refusal.
+`sms_account_blocked` is **service_role-only on purpose**: its reasons name account facts, so
+a direct call would answer whether an arbitrary uuid has a mobile number on file.
+
+### The pause, shared with push — `notify_suppressed(p_type)`
+
+Owner decision, 2026-11-22: **a pause must not silence updates about work already under
+way.** While `outbound_paused()` is true, notifications for live jobs keep going and only the
+broadcasts are held — `job_in_field`, `job_still_open`, `job_reopened`, `seasonal`,
+`vetting_reminder`, `contractor_guide`. That list lives in **one** function,
+`notify_suppressed(p_type)`, which the mobile plan (PLAN.md §5a, where it was going to be
+called `push_suppressed`) will call rather than copy. SMS replaced its flat
+`outbound_paused()` call with it.
+
+**⚠️ Unknown and new types are NOT suppressed — the opposite direction from
+`sms_kind_allowed`, and deliberate.** A suppress list fails as "a broadcast went out during a
+pause": visible, recoverable, the owner's call. An allow list would fail as "every
+notification about a live job went silent the moment someone added a type", which nobody
+would see. Adding a broadcast type means adding it to that array in the same ship.
+
+**⚠️ And the consequence, which was not obvious: no kind on the SMS whitelist is on that
+broadcast list, so the pause is now a no-op for SMS.** `set_platform_mode('paused')` no
+longer stops a text. That is exactly what was asked for, and
+`platform_settings.sms_enabled = false` remains the kill switch — but if you reach for the
+pause expecting it to stop texts, it will not. The call stays in `sms_send_allowed` rather
+than being deleted as dead code so the day a broadcast kind joins the SMS list, the pause
+covers it with no further change.
+
+**`sms_kind_allowed()` is an explicit whitelist and is DEFAULT-DENY** — an unknown kind, and
+a NULL kind, both return false. A text costs money, lands on a device nobody asked us to
+interrupt, and is the one channel a carrier can penalise us for, so the failure we want is a
+missing text, never a surprise one. (Contrast `agent_kind_needs_harness`, which defaults
+TRUE, because there the unsafe direction is invisible-unhandled. Same pattern; the fail-safe
+direction is decided per case.) **Thirty-two kinds qualify**, all of them things happening
+*during* a job where being told an hour later costs the person something real: someone
+arriving, a time proposed or moved, a bid or assignment, a contract to sign, a balance owed
+or paid, a price change, a dispute settled, and chat. The exclusions and their reasons are in
+`supabase/migrations/20261122_notify_suppressed.sql` — read it before adding a kind.
+
+**The first sixteen missed three whole categories, and the miss is the lesson.** Price
+changes, disputes and chat were absent because the list was built from `select distinct type
+from notifications` — a sweep that can only see types that have already fired. Reading
+`pg_proc.prosrc` for `notify_user(...)` literals and grepping `p_type: "..."` across
+`supabase/functions` turned up 24 more types with zero rows. **A type list built from the
+data is a list of what has happened, not of what the code can do.** The
+milestone and prepay money events are on the list **for symmetry** with the plain
+`balance_*` ones: excluding them would make an escrowed job behave silently differently from
+a normal one, which is the asymmetric-guard shape to grep for rather than introduce. Chat is
+bounded by a throttle it inherits rather than one it adds — `notify_new_message()` already
+holds ~15 minutes per (job, recipient) in `message_email_log`, so riding that path cannot
+produce a text per message.
+
+The consequential exclusion is **`job_in_field`**, the new-job alert to
+contractors and at 141 rows the highest-volume type on the platform: it is lead flow, not a
+job in progress, texting every matched pro on every request would exhaust the shared
+500/month cap in days, and it is the shape a carrier reads as promotional. The nudge and
+digest family is excluded because texting it would contradict the Privacy Policy's published
+*"We do not send marketing or promotional text messages"* — a legal term, not a preference.
+
+### Push vs SMS, and the rule that makes it safe to get wrong
+
+**Email is never suppressed by either channel.** Push and SMS are both ADDITIONS to email,
+never replacements for it, so if push is dead and SMS is suppressed the person still gets
+the email they have always got — **nothing in the arbitration can produce silence.** Do not
+"optimise" this by gating email on push: that converts a cosmetic duplicate into the absence
+class that every real outage on this platform has belonged to.
+
+Within the two interrupting channels, **push wins** — it is free, richer, and the person
+installed the app on purpose — so a live push token suppresses the text for that event.
+`push_live()` is written and **INERT**: it checks `to_regclass('public.push_tokens')` first
+and returns false while the mobile app's table is absent, so today every caller gets false
+and nothing changes. It uses EXECUTE rather than a static reference both to stay runnable
+now and to record no catalog dependency on a table another repo owns. Landing it ahead of
+the mobile PR is the point — the alternative is that PR having to remember to come back and
+edit a function in this repo, which is how the `photo_rules_start()` three-copy problem
+happened. Proved with a rolled-back probe in both directions: create a fake `push_tokens`
+with one live row and `on_my_way` immediately returns *"The app will push this instead"*;
+stamp `disabled_at` and the text comes back.
+
+**⚠️ The contract the mobile side must honour, and it is load-bearing:**
+`push_tokens.disabled_at` MUST be stamped when Expo returns `DeviceNotRegistered` (app
+deleted, notifications switched off at the OS, token rotated). A row that stays NULL after
+the device stopped accepting push makes `push_live()` return true forever, suppressing the
+text for a push that goes nowhere. Email still arrives, so it is a degradation and not a
+blackout — but it is exactly the "a registered thing is not a working thing" mistake, and
+the receipt is the only place it can be caught.
+
+### `send-sms` — the one place a text leaves the platform
+
+`verify_jwt: true`, but that is **not** the authentication: the anon key is a valid
+project-signed JWT and ships in the browser bundle. Real proof is a constant-time compare of
+the bearer against the service-role key, **or** a single-use `x-ff-internal` token redeemed
+through `consume_internal_token`. The token is checked second so a service-role caller does
+not burn one.
+
+**A refusal is a 200** — `{ok:true, skipped:"<reason>"}` plus an `sms_log` row with
+`status='blocked'`. The caller has already sent the email, and a 5xx would make a retrying
+kicker hammer us forever over someone who simply never opted in. The things that *are* real
+non-2xx: a missing credential or a blank from-number (503, each with its own named reason,
+explicitly so the one manual step left cannot read as "no consent"), and a gate that cannot
+be read (500 — **a gate that cannot be read is a refusal, never a send**).
+
+Two details worth keeping. The phone is normalised through the same `sms_e164` the gate
+used, so the number texted and the number consent was recorded against cannot differ by
+formatting. And the **line-type self-heal**: only this function holds the Twilio credential,
+so only it can answer the gate's `line_type='unknown'` refusal — left alone that is a
+deadlock whose symptom is a platform that never sends while every check reads green, so on
+exactly that one reason it Lookups, records the result, and re-asks the gate **once**. It
+also exposes `{action:"lookup", phone}` so the opt-in flow answers the question up front.
+The opt-out footer (`" Reply STOP to opt out."`) rides the **first** text only, decided off
+`sms_log`; a failed read appends it, because a duplicate footer is cosmetic and a missing one
+is a compliance problem. Twilio error **21610** (the recipient replied STOP to Twilio
+directly) calls `sms_record_opt_out(..., 'twilio_21610')`.
+
+### `sms-webhook` — one public URL, two jobs, deliberately
+
+Inbound keywords and delivery callbacks share one function because Twilio takes one URL for
+each and two functions would mean two deploys, two signature verifiers and two chances to
+point one at the wrong path — and **a mistyped callback URL is invisible**, since the symptom
+is simply that no receipts arrive. Branching on whether the form carries `MessageStatus` is
+one line.
+
+Deployed `--no-verify-jwt`, and it **must** be: Twilio sends no Supabase JWT, so with
+verify_jwt on every callback is rejected at the gateway before the code runs and the only
+symptom is silence. That is not a hole, because **the `X-Twilio-Signature` is the
+authentication** — HMAC-SHA1 keyed on the auth token over the full request URL concatenated
+with every POST parameter in alphabetical order by key, as key+value with no separators. Any
+disagreement about the URL breaks it: http vs https (so https is forced), a redirect (the
+signature covers the URL Twilio POSTed to — **never put a rewrite in front of this**), or a
+host differing from the console's. So the rejection log names the exact string that was
+hashed, plus whether a token and a signature were present, because otherwise a signature
+failure is indistinguishable from a wrong auth token and both look like silence.
+
+It **fails closed**: a bad *or missing* signature is 403 and nothing is written. A missing
+auth token is also 403, not a bypass — "we could not verify" is a refusal. The URL is
+public, so without this anyone could POST `Body=STOP&From=+1…` to silence someone else's
+notifications, or forge a `delivered` receipt that makes health check 10 go green through an
+outage.
+
+Inbound STOP writes through `sms_record_opt_out`, which only matches a phone belonging to a
+`profiles` row — so a STOP from a number we have never heard of records nothing. That is
+acceptable **only** because Twilio enforces STOP itself at the account level and will refuse
+to send to that number afterwards regardless of what our table thinks (we learn it as 21610
+in `send-sms`). Our row is bookkeeping so the person's own settings screen tells the truth;
+Twilio is the actual stop. The platform stays quiet on STOP, because Twilio sends its own
+confirmation and two messages for one word is worse than none. **START / YES is deliberately
+NOT a re-opt-in** — consent is recorded with a surface and a timestamp by `sms_set_opt_in`
+from a screen the person signed into, and a texted "YES" from a number cannot prove who is
+holding the phone, so it points at Settings. Anything else gets a reply saying the number
+only sends job updates and asking them to answer in the dashboard, because people reply to
+notifications expecting a human and silence reads as a broken number.
+
+### Still to do
+
+The sender exists and nothing calls it yet: **wiring the notification paths is a separate
+ship** (each must mint an internal token and choose a `dedupe_key`), as is the opt-in UI —
+un-prechecked in both onboarding flows and a reversible toggle in `SettingsModal`, reading
+`sms_status()` and writing `sms_set_opt_in()`. Add its mounts to `tools/check_mounts.py` in
+that ship.
+
+**The consent wording is FINAL and this is its only copy.** The web UI and the mobile app
+both use it word for word — two wordings is two promises, and the one a carrier or a
+regulator reads is whichever is worse. Checkbox label:
+
+> **Text me about my jobs**
+
+Fine print beneath it:
+
+> Estimates, visit reminders, schedule changes and payment confirmations — the time-sensitive
+> things, while a job is on. **We will never send you spam, marketing or promotional texts.**
+> Message and data rates may apply. Reply STOP any time to turn texts off, or HELP for help.
+
+The never-spam sentence is the owner's own promise (2026-11-22) and is also a published
+Privacy Policy term, so it is load-bearing in both directions: it is why the nudge and digest
+kinds can never be texted. "Message and data rates may apply" and the STOP/HELP line are
+what A2P campaign review looks for in opt-in copy, so neither is decoration.
+
+Both Twilio hosts are already declared in
+`check_legal.py` (`api.twilio.com` gets the number **and** the message body,
+`lookups.twilio.com` the number only — declared separately because they carry different
+data, and **a declared host is a disclosed host, never a permitted one**: the prohibition
+until Dec 3 is enforced by `sms_enabled`, not by the list). The §12/§14 notice email still
+needs drafting and owner approval — **publication is not notice.**
+
+---

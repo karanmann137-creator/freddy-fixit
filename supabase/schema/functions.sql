@@ -2,6 +2,11 @@
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
+-- ⚠️ HAND-PATCHED 2026-11-20 for 20261120_document_expiry_dates.sql only:
+--    contractors.insurance_expiry_date / .wcb_issued_date, and the expiry test added
+--    to get_contractor_directory() / get_contractor_profile(). A full regenerate pulls
+--    ~500KB through the assistant's context, so these two deltas were applied by hand
+--    and verified against the live database. Everything else is the 2026-11-12 dump.
 -- HAND-PATCHED 2026-11-16: the four terms-acceptance functions (accept_terms,
 -- admin_terms_tail, current_terms_version, terms_status) and the
 -- terms_acceptances table were inserted by hand, in the generator's exact
@@ -4309,7 +4314,8 @@ AS $function$
          c.rating_count, c.google_reviews_url, c.company_name,
          g.grade, g.ratio, g.sample_count,
          coalesce(c.stripe_payouts_enabled, false),
-         coalesce(nullif(c.doc_urls->>'insurance', ''), '') <> '',
+         coalesce(nullif(c.doc_urls->>'insurance', ''), '') <> ''
+           and (c.insurance_expiry_date is null or c.insurance_expiry_date >= current_date),
          coalesce(nullif(c.doc_urls->>'wcb', ''), '') <> ''
   from public.contractors c
   join public.profiles p on p.id = c.id
@@ -4358,7 +4364,8 @@ AS $function$
          c.rating_price, c.rating_experience, c.rating_result,
          c.rating_count, c.google_reviews_url, c.company_name,
          coalesce(c.stripe_payouts_enabled, false),
-         coalesce(nullif(c.doc_urls->>'insurance', ''), '') <> '',
+         coalesce(nullif(c.doc_urls->>'insurance', ''), '') <> ''
+           and (c.insurance_expiry_date is null or c.insurance_expiry_date >= current_date),
          coalesce(nullif(c.doc_urls->>'wcb', ''), '') <> ''
   from public.contractors c
   join public.profiles p on p.id = c.id
@@ -9757,3 +9764,275 @@ begin
 end;
 $function$;
 
+
+
+-- ============================================================================
+-- ADDENDUM, hand-appended 2026-11-22. NOT produced by the snapshot query.
+-- The SMS delivery-receipt and channel-arbitration half (migrations
+-- 20261122_sms_delivery_tracking.sql, 20261122_sms_channel_arbitration.sql).
+-- Hand-appended for the same reason as the 2026-11-19 block above: a full
+-- regeneration does not fit through one context window. Every `grants:` line
+-- below is the live `pg_proc.proacl`, read back 2026-11-22 AFTER applying, per
+-- the rule that a grant block in a migration file is not evidence that it ran.
+-- The next full snapshot run absorbs this block; delete it then.
+-- ============================================================================
+
+-- sms_record_delivery(p_provider_sid text, p_status text, p_reason text)
+--   grants: {postgres=X/postgres,service_role=X/postgres}
+-- The carrier's verdict, written to `delivery_status` and NEVER to `status`.
+-- `status` means WHAT WE DID and is frozen at insert, because
+-- sms_log_dedupe_key_uniq and sms_log_month_idx are both PARTIAL on
+-- status='sent' -- mutating it to 'delivered' would silently drop the row out of
+-- both, freeing the dedupe key for a second send of the same event and removing
+-- the message from the monthly cap count. An unknown status normalises to
+-- 'unknown' rather than being stored raw, and a terminal verdict is never
+-- overwritten: Twilio can deliver callbacks out of order, so a late 'sent' must
+-- not undo a 'delivered'.
+CREATE OR REPLACE FUNCTION public.sms_record_delivery(p_provider_sid text, p_status text, p_reason text DEFAULT NULL::text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_sid    text := nullif(btrim(coalesce(p_provider_sid, '')), '');
+  v_status text := lower(nullif(btrim(coalesce(p_status, '')), ''));
+  v_n      int  := 0;
+begin
+  if v_sid is null or v_status is null then return 0; end if;
+
+  if v_status not in ('accepted','queued','scheduled','sending','sent',
+                      'delivered','undelivered','failed','canceled','cancelled') then
+    v_status := 'unknown';
+  end if;
+
+  update public.sms_log l
+     set delivery_status = v_status,
+         delivery_at     = now(),
+         delivery_reason = nullif(btrim(coalesce(p_reason, '')), '')
+   where l.provider_sid = v_sid
+     and coalesce(l.delivery_status, '') not in ('delivered','undelivered','failed');
+
+  get diagnostics v_n = row_count;
+  return v_n;
+end;
+$function$;
+
+-- push_live(p_user_id uuid)
+--   grants: {postgres=X/postgres,service_role=X/postgres}
+-- INERT TODAY, ON PURPOSE. The mobile app's `push_tokens` table does not exist
+-- yet, so `to_regclass` returns null and every caller gets false -- nothing
+-- changes until the mobile PR lands, at which point suppression starts working
+-- with no edit here, in either merge order. EXECUTE rather than a static
+-- reference for two reasons: a static reference would make the function
+-- un-runnable today, and it would record a catalog dependency on a table another
+-- repo owns. Landing it now is what avoids a repeat of the photo_rules_start()
+-- three-copy problem, where the second repo had to remember to come back.
+-- Not readable by `authenticated`: whether an arbitrary person has our app
+-- installed is not a browser's business. sms_send_allowed() is SECURITY DEFINER,
+-- so it still calls this fine.
+create or replace function public.push_live(p_user_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path to 'public', 'pg_temp'
+as $function$
+declare
+  v_n int := 0;
+begin
+  if p_user_id is null then return false; end if;
+
+  if to_regclass('public.push_tokens') is null then return false; end if;
+
+  execute 'select count(*) from public.push_tokens '
+       || 'where user_id = $1 and disabled_at is null'
+    into v_n using p_user_id;
+
+  return coalesce(v_n, 0) > 0;
+end;
+$function$;
+
+-- sms_kind_allowed(p_kind text)
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- An explicit whitelist, DEFAULT-DENY: an unknown kind, and a NULL kind, both
+-- return FALSE. That direction is deliberate -- a text costs money, lands on a
+-- device the person did not ask us to interrupt, and is the one channel a carrier
+-- can penalise us for, so the failure we want is a missing text, never a surprise
+-- one. (Contrast agent_kind_needs_harness, which returns TRUE for an unknown kind
+-- because there the unsafe direction is invisible-unhandled. Same pattern; the
+-- fail-safe direction is decided per case.)
+-- NOT on the list, and each omission is load-bearing -- the reasoning is in
+-- supabase/migrations/20261122_sms_channel_arbitration.sql, which is the place to
+-- read before adding a kind. In short: job_in_field is lead flow, not a job in
+-- progress, and at 141 rows would exhaust a shared 500/month cap in days; the
+-- nudge and digest family would contradict the Privacy Policy's published "We do
+-- not send marketing or promotional text messages"; the admin-facing alerts
+-- include the SMS cap alert, which by text when the cap is the problem is a loop.
+create or replace function public.sms_kind_allowed(p_kind text)
+returns boolean
+language sql
+immutable
+as $function$
+  select lower(btrim(coalesce(p_kind, ''))) in (
+    -- Someone is coming to the house, or already on the way.
+    'on_my_way',
+    'visit_reminder',
+    'visit_tomorrow',
+    'visit_confirmed',
+    'visit_slot_released',
+    -- A time was proposed, moved or settled.
+    'schedule_proposed',
+    'schedule_confirmed',
+    'chat_time_proposed',
+    'chat_time_agreed',
+    -- The job is live and something is waiting on this person.
+    'bid_received',        -- estimates have landed; nothing proceeds until one is picked
+    'bid_accepted',        -- the contractor has won the work
+    'job_assigned',
+    'job_confirmed',
+    'contract_signature',  -- fail-closed gate: no money can move until this is signed
+    'estimate_owed',       -- a balance is owed
+    'completion_pending'   -- confirm, or the 3-day timer confirms for you
+  );
+$function$;
+
+-- sms_send_allowed(p_user_id uuid, p_kind text)
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+--   (live proacl read back after applying: anon=false, authenticated=true --
+--    `create or replace` PRESERVED the ACL that 20261119_sms_revoke_authenticated
+--    set. A drop+create would have reset it to Supabase's anon+authenticated
+--    defaults, which is the hole that migration existed to close.)
+-- REPLACED 2026-11-22 to read `p_kind`, which had been a parameter since the
+-- function was written and was never used. The two new branches sit after
+-- outbound_paused() and BEFORE any per-user lookup -- policy before people, since
+-- a kind that never texts should not cost a single row read and the refusal is
+-- not something this person can change. Full 60-line header and the whitelist
+-- rationale in 20261122_sms_channel_arbitration.sql; the body is 97 lines and is
+-- not duplicated here. The invariant it adds:
+--   EMAIL IS NEVER SUPPRESSED BY EITHER CHANNEL. Push and SMS are both ADDITIONS
+--   to email, never replacements, so nothing in the arbitration can produce
+--   silence. Do not "optimise" this by gating email on push -- that converts a
+--   cosmetic duplicate into the absence class every real outage here has been.
+
+-- platform_health_check()
+--   grants: {postgres=X/postgres,service_role=X/postgres}
+-- REPLACED 2026-11-22: 9 checks -> 10, adding `sms_delivering`, which is the only
+-- check that can see a carrier filtering our traffic silently (Twilio reports a
+-- dropped long-code A2P message as delivered at the API and ErrorCode 30007 on the
+-- receipt). Self-clearing three ways, per the monitoring rule: SMS switched off is
+-- green, a window with nothing sent is green, and one delivery receipt turns it
+-- green again. Full body in 20261122_sms_delivery_tracking.sql.
+
+-- =====================================================================================
+-- ADDENDUM 2026-11-22 (b) -- shared pause predicate + the widened SMS kind list
+-- Hand-appended, same reason as the addenda above: a full regeneration is ~600KB.
+-- Source migration: supabase/migrations/20261122_notify_suppressed.sql
+-- Every `grants:` line below was read from live pg_proc.proacl AFTER applying,
+-- never transcribed from the migration.
+-- =====================================================================================
+
+-- notify_suppressed(p_type text) -> boolean          NEW 2026-11-22
+--   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+--           (anon=true, authenticated=true, PUBLIC revoked -- one notch tighter than
+--            outbound_paused(), which still carries the default PUBLIC grant. Nothing
+--            legitimate calls it as PUBLIC; the two roles that exist are enough.)
+--
+-- THE ONE ANSWER to "is this event the kind of thing the pause is meant to silence?",
+-- shared by SMS, push (freddy-fixit-mobile PLAN.md 5a, which was going to call it
+-- `push_suppressed` and will adopt this name) and anything else that interrupts a
+-- person. Owner decision 2026-11-22: a pause must NOT stop updates about work already
+-- under way, only the broadcasts aimed at people who are not mid-job.
+--
+-- ⚠️ UNKNOWN AND NEW TYPES ARE NOT SUPPRESSED -- the opposite direction from
+-- sms_kind_allowed, deliberately. This is a SUPPRESS list, so its failure mode is "a
+-- broadcast went out during a pause": visible, recoverable, the owner's call. An allow
+-- list here would fail as "every notification about a live job went silent the moment
+-- someone added a type", which nobody would ever see. Adding a broadcast type means
+-- adding it to this array in the same ship.
+--
+CREATE OR REPLACE FUNCTION public.notify_suppressed(p_type text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+  -- `coalesce(..., false)`: a NULL type is NOT suppressed. `x = any(array[...])` is
+  -- NULL when x is NULL, and a NULL out of here would be read as false by one caller
+  -- and crash another, so it is settled once, here.
+  select public.outbound_paused()
+     and coalesce(lower(btrim(p_type)) = any (array[
+           'job_in_field',
+           'job_still_open',
+           'job_reopened',
+           'seasonal',
+           'vetting_reminder',
+           'contractor_guide'
+         ]), false);
+$function$;
+
+-- sms_kind_allowed(p_kind text) -> boolean           REPLACED 2026-11-22 (16 -> 32 kinds)
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+--           (anon=false. `create or replace` preserved it again.)
+--
+-- The first sixteen kinds missed three whole categories the owner had named -- price
+-- changes, disputes and chat -- and the miss was invisible because the sweep that built
+-- the list was `select distinct type from notifications`, which cannot see an emitter
+-- that has never fired. The 2026-11-22 sweep read pg_proc.prosrc for notify_user(...)
+-- literals and grepped `p_type: "..."` across supabase/functions as well, and turned up
+-- 24 types with zero rows. GENERALISE IT: a type list built from the data is a list of
+-- what has happened, not of what the code can do.
+--
+-- Full body with every exclusion and its reason in 20261122_notify_suppressed.sql.
+-- Added: reschedule_requested, walkthrough_proposed, walkthrough_approved, balance_owed,
+-- balance_paid, balance_autopaid, balance_autopay_failed, milestone_funded,
+-- milestone_released, prepay_funded, prepay_released, price_change_waiting,
+-- price_change_approved, dispute_resolved, chat_message, bid_message.
+-- The milestone/prepay family is in FOR SYMMETRY with balance_*: excluding it would make
+-- an escrowed job behave silently differently from a normal one, which is the
+-- asymmetric-guard shape CLAUDE.md says to grep for rather than introduce.
+-- Still refused on purpose, each with its reason in the body: job_in_field (lead flow,
+-- 141 rows, reads promotional to a carrier), job_reopened (the owner classed it as a
+-- broadcast above), the nudge/digest family (we publish "we do not send marketing or
+-- promotional text messages"), recurring_due/recurring_generated (between jobs, not
+-- during one), admin alerts, photo_request, request_received, application_approved,
+-- review_received, rehire_request, account_login_fixed, bid_declined.
+-- Probe, rolled back: 186 of the 445 live `notifications` rows are now textable kinds.
+
+-- sms_account_blocked(p_user_id uuid) -> text        NEW 2026-11-22
+--   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
+--
+-- The per-account half of sms_send_allowed, split out to FIX A BUG the previous addendum
+-- introduced. sms_status() fills its `blocked` field with sms_send_allowed(uid, null),
+-- and 20261122_sms_channel_arbitration.sql taught that function to refuse a NULL kind --
+-- so `blocked` came back "This kind of update is not sent by text" for EVERY account,
+-- including a correctly opted-in one. A settings toggle explaining itself with a reason
+-- that has nothing to do with the account is the "explanatory note keyed on the wrong
+-- predicate" rule, reached from a direction nothing was watching: the gate was right,
+-- the status read was wrong, and they were the same function.
+-- ⚠️ NOT granted to `authenticated`, deliberately: its reasons name account facts
+-- ("there is no mobile number on this account"), so a direct call would answer whether
+-- an arbitrary uuid has a phone on file. It is reached only from inside sms_send_allowed
+-- and sms_status, which are SECURITY DEFINER and guard first. Body in the migration.
+
+-- sms_send_allowed(p_user_id uuid, p_kind text) -> text    REPLACED 2026-11-22 (b)
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- Now 40 lines instead of 97: authz -> NULL user -> kind gate -> notify_suppressed ->
+-- sms_account_blocked. The flat outbound_paused() call is GONE, replaced by the shared
+-- predicate.
+--   ⚠️ CONSEQUENCE, RECORDED ON PURPOSE: none of the 32 kinds sms_kind_allowed permits
+--   appear on notify_suppressed's six-type broadcast list, so that branch CANNOT FIRE
+--   TODAY and `set_platform_mode('paused')` no longer stops a single text. That is
+--   exactly what the owner asked for -- a pause must not silence work already under way
+--   -- and `platform_settings.sms_enabled = false` remains the kill switch. The call
+--   stays rather than being deleted as dead code so that the day a broadcast kind joins
+--   the SMS list, the pause covers it with no further change. Do not "simplify" it away.
+
+-- sms_status() -> jsonb                              REPLACED 2026-11-22 (b)
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- Signature and every returned field unchanged -- `signed_in, has_phone, phone,
+-- opted_in, opt_in_at, stale_phone, line_type, blocked`. Only `blocked`'s source moved,
+-- from sms_send_allowed(uid, null) to sms_account_blocked(uid).
+-- ⚠️ THIS AND sms_set_opt_in(p_opt_in boolean, p_surface text DEFAULT 'settings') ARE
+-- FROZEN (owner, 2026-11-22): a shipped mobile app calls them for weeks, so a new
+-- parameter needs a DEFAULT and no argument or returned field is ever renamed.
