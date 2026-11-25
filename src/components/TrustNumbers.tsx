@@ -64,10 +64,77 @@ type Stats = {
   contractors_total: number;
 };
 
-type Tile = { value: string; label: string };
+/* A tile carries the TARGET and the formatter, not a finished string, because
+   the number is counted up from zero on mount and every frame needs formatting.
+   The contract is that `fmt(to)` is the canonical display string — so the roll
+   can never land on a figure that differs from what a static render would have
+   shown. All three sources are integers in Postgres (`work_quoted` is a floored
+   bigint, `quote_rate` is `::int`, the totals are counts), which is what makes
+   that contract hold with a plain `Math.round` in flight. */
+type Tile = { to: number; fmt: (n: number) => string; label: string };
 
 function money(n: number): string {
   return "$" + Math.floor(n).toLocaleString("en-CA");
+}
+
+/* ── Rolling ──────────────────────────────────────────────────────────────────
+   Counts 0 → `to` on mount. Two things here are load-bearing and neither is
+   decoration.
+
+   ⚠️ THE NUMBER MUST NOT MOVE HORIZONTALLY, AND A CENTRED COUNTER DOES.
+   "$6,335" is six glyphs and "$0" is two, so a naive counter makes the tile
+   breathe wider on every comma and the whole three-column row jitters for a
+   second — which is worse than no animation, and on a 380px phone it shifts the
+   label under it too. The fix is a GHOST: the final string is rendered in the
+   same grid cell, holding the cell open at its finished width from the first
+   frame, with the live value laid over it. No magic width, no measurement, and
+   it stays correct when the figure gains a digit next month.
+
+   The ghost is `color:transparent` rather than `visibility:hidden` on purpose
+   — invisible to the eye but still the element a screen reader reads, so AT
+   gets the one settled figure while the live span (`aria-hidden`) does the
+   animating. A counter that announces forty intermediate values is a counter
+   that has to be silenced, and the obvious way to silence it would also have
+   silenced the number itself.
+
+   `prefers-reduced-motion` skips straight to the figure. The roll is pure
+   affordance — nothing here is unreadable without it. ── */
+const ROLL_MS = 900;
+
+function Rolling({ to, fmt }: { to: number; fmt: (n: number) => string }) {
+  const [n, setN] = useState(0);
+
+  useEffect(() => {
+    const reduce =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) { setN(to); return; }
+
+    let raf = 0;
+    const t0 = Date.now();
+    const step = () => {
+      const p = Math.min(1, (Date.now() - t0) / ROLL_MS);
+      if (p < 1) {
+        // Cubic ease-out: most of the distance early, then a settle. A linear
+        // count reads as a loading spinner rather than as a total arriving.
+        setN(to * (1 - Math.pow(1 - p, 3)));
+        raf = requestAnimationFrame(step);
+      } else {
+        // Land on the exact target, never on 6334.9997 rounded by luck.
+        setN(to);
+      }
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [to]);
+
+  return (
+    <span className="ff-tn-roll">
+      <span className="ff-tn-ghost">{fmt(to)}</span>
+      <span className="ff-tn-live" aria-hidden="true">{fmt(n)}</span>
+    </span>
+  );
 }
 
 export default function TrustNumbers({ side }: { side: "client" | "contractor" }) {
@@ -107,16 +174,19 @@ export default function TrustNumbers({ side }: { side: "client" | "contractor" }
      homeowner wants to know how many pros are waiting; a contractor wants to
      know how much work is coming through, and "25 other pros" would read as
      competition on the page whose job is to recruit him. */
+  const pct = (n: number) => Math.round(n) + "%";
+  const whole = (n: number) => String(Math.round(n));
+
   const tiles: Tile[] = side === "client"
     ? [
-        { value: money(stats.work_quoted), label: "of work quoted by local pros" },
-        ...(rate !== null ? [{ value: rate + "%", label: "of requests got a quote" }] : []),
-        { value: String(stats.contractors_total), label: "Calgary pros signed up" },
+        { to: stats.work_quoted, fmt: money, label: "of work quoted by local pros" },
+        ...(rate !== null ? [{ to: rate, fmt: pct, label: "of requests got a quote" }] : []),
+        { to: stats.contractors_total, fmt: whole, label: "Calgary pros signed up" },
       ]
     : [
-        { value: money(stats.work_quoted), label: "of work quoted through Freddy" },
-        ...(rate !== null ? [{ value: rate + "%", label: "of requests reached a pro" }] : []),
-        { value: String(stats.requests_total), label: "homeowner requests posted" },
+        { to: stats.work_quoted, fmt: money, label: "of work quoted through Freddy" },
+        ...(rate !== null ? [{ to: rate, fmt: pct, label: "of requests reached a pro" }] : []),
+        { to: stats.requests_total, fmt: whole, label: "homeowner requests posted" },
       ];
 
   return (
@@ -151,7 +221,13 @@ export default function TrustNumbers({ side }: { side: "client" | "contractor" }
           16px no matter what size is declared here, so a narrow column wraps
           "of work quoted by local pros" into four lines. One stat per row is
           the honest answer on a phone. */}
-      <style>{".ff-tn-num{font-family:'Bebas Neue',sans-serif;letter-spacing:.01em;line-height:1;color:var(--ff-c10);font-size:clamp(1.6rem,5.2vw,2.1rem)} .ff-tn-eyebrow{font-family:'Bebas Neue',sans-serif;letter-spacing:.14em;font-size:.95rem;color:rgba(var(--ff-fg), .6);text-transform:uppercase} .ff-tn-label{font-size:.95rem;line-height:1.35;color:rgba(var(--ff-fg), .82);font-weight:500} .ff-tn-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem} @media (max-width:479px){.ff-tn-grid{grid-template-columns:minmax(0,1fr);gap:.9rem}}"}</style>
+      {/* ⚠️ `tabular-nums` is not typographic taste here, it is the other half
+          of the no-jitter rule. An inline-grid cell is as wide as its WIDEST
+          child, so with proportional digits a live value of "$6,888" would be
+          wider than a ghost reading "$6,335" at the identical character count
+          and the cell would grow mid-roll anyway. Fixed-width figures make the
+          ghost a true ceiling. */}
+      <style>{".ff-tn-roll{display:inline-grid;font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 1} .ff-tn-roll>span{grid-area:1/1} .ff-tn-ghost{color:transparent} .ff-tn-num{font-family:'Bebas Neue',sans-serif;letter-spacing:.01em;line-height:1;color:var(--ff-c10);font-size:clamp(1.6rem,5.2vw,2.1rem)} .ff-tn-eyebrow{font-family:'Bebas Neue',sans-serif;letter-spacing:.14em;font-size:.95rem;color:rgba(var(--ff-fg), .6);text-transform:uppercase} .ff-tn-label{font-size:.95rem;line-height:1.35;color:rgba(var(--ff-fg), .82);font-weight:500} .ff-tn-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem} @media (max-width:479px){.ff-tn-grid{grid-template-columns:minmax(0,1fr);gap:.9rem}}"}</style>
 
       {/* No max-width wrapper: the onboarding column is already 580px, and a
           56.8rem cap inside it was a leftover from the full-bleed band, where
@@ -164,7 +240,7 @@ export default function TrustNumbers({ side }: { side: "client" | "contractor" }
         <div className="ff-tn-grid">
           {tiles.map((t) => (
             <div key={t.label} style={{ textAlign: "center" as const }}>
-              <div className="ff-tn-num">{t.value}</div>
+              <div className="ff-tn-num"><Rolling to={t.to} fmt={t.fmt} /></div>
               <div className="ff-tn-label" style={{ marginTop: "var(--ff-s2)" }}>{t.label}</div>
             </div>
           ))}
