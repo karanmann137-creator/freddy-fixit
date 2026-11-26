@@ -32,6 +32,7 @@
 
 import { reviewAskAllowed, markReviewAsked } from "@/lib/reviewPrompt";
 import { referralAskAllowed, markReferralAsked } from "@/lib/referralPrompt";
+import { emit } from "@/lib/bus";
 
 export type CompletionThanks = { review: boolean; code: string | null };
 
@@ -59,9 +60,9 @@ export function requestCompletionThanks(opts: {
     if (!wantReview && !wantReferral) return;
     if (wantReview) markReviewAsked("job_done", opts.jobId);
     if (wantReferral) markReferralAsked("job_done");
-    window.dispatchEvent(new CustomEvent("ff:completion-thanks", {
-      detail: { review: wantReview, code: wantReferral ? opts.code : null } as CompletionThanks,
-    }));
+    // Through @/lib/bus: on the web that is the same window CustomEvent, so
+    // CompletionThanksModal's window listener reads the same e.detail.
+    emit("ff:completion-thanks", { review: wantReview, code: wantReferral ? opts.code : null } as CompletionThanks);
   };
 
   const delay = opts.delayMs ?? 600;

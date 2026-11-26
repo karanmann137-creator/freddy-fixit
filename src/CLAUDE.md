@@ -35,6 +35,7 @@ Internal: `/ui-lab` — every `components/ui/` primitive against the real tokens
 These exist specifically so a second copy doesn't drift. Check here before writing a helper.
 - `lib/myProfile.ts` — `getMyProfile(userId)`: the one cached answer to "who is signed in and what role are they?". Caches the in-flight promise, never caches absence. Call `clearMyProfile()` after any write to `profiles.role`.
 - `lib/mfa.ts` — `MfaStatus` + `mfaReason()`, the single reason→English map for the `mfa_*` RPCs.
+- `lib/bus.ts` — `emit(name, detail)` / `on(name, fn) → off` over window CustomEvents. A `src/lib` module announces or hears an in-page event through this, never `window` directly: the mobile app syncs `src/lib` and overrides `bus.ts` with an in-memory emitter of the same signatures.
 - `lib/passwordStrength.ts` — `scorePassword()`, `checkPwned()` (k-anonymity; the password never leaves the browser), `formatBreachCount()`.
 - `lib/seo.ts` — `upsertMeta()`. **One copy.** It was pasted into six SEO routes and drifted silently.
 - `lib/referralCode.ts` — `applyReferralAtSignup()`; cannot throw, and a network error is not a bad code.

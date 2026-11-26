@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { jobIsLive } from "@/lib/jobStage";
+import { emit, on } from "@/lib/bus";
 
 /**
  * One row of `public.my_conversations()` — OR, since bid-stage chat got a home
@@ -63,8 +64,10 @@ export function conversationKey(c: Conversation): string {
 
 /** Fired after we send or read a message so any other mounted view refreshes. */
 export const CHAT_CHANGED_EVENT = "ff:chat-changed";
+// Through @/lib/bus (window events on the web, an in-memory emitter in the app);
+// bus.emit carries the old SSR / detached guard.
 export const announceChatChange = () => {
-  try { window.dispatchEvent(new Event(CHAT_CHANGED_EVENT)); } catch { /* SSR / detached */ }
+  emit(CHAT_CHANGED_EVENT);
 };
 
 export async function loadConversations(): Promise<Conversation[]> {
@@ -135,12 +138,12 @@ export function useConversations(meId?: string | null) {
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, debouncedRefresh)
       .subscribe();
 
-    window.addEventListener(CHAT_CHANGED_EVENT, debouncedRefresh);
+    const offChatChanged = on(CHAT_CHANGED_EVENT, debouncedRefresh);
 
     return () => {
       alive.current = false;
       if (timer.current) clearTimeout(timer.current);
-      window.removeEventListener(CHAT_CHANGED_EVENT, debouncedRefresh);
+      offChatChanged();
       supabase.removeChannel(channel);
     };
   }, [meId, refresh, debouncedRefresh]);

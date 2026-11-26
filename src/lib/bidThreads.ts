@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { CHAT_CHANGED_EVENT, type Conversation } from "@/lib/chatUnread";
+import { on } from "@/lib/bus";
 
 /** One row of `public.my_bid_threads()`. */
 export type BidThread = {
@@ -159,12 +160,12 @@ export function useBidThreads(meId?: string | null) {
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, debouncedRefresh)
       .subscribe();
 
-    window.addEventListener(CHAT_CHANGED_EVENT, debouncedRefresh);
+    const offChatChanged = on(CHAT_CHANGED_EVENT, debouncedRefresh);
 
     return () => {
       alive.current = false;
       if (timer.current) clearTimeout(timer.current);
-      window.removeEventListener(CHAT_CHANGED_EVENT, debouncedRefresh);
+      offChatChanged();
       supabase.removeChannel(channel);
     };
   }, [meId, refresh, debouncedRefresh]);
