@@ -41,6 +41,7 @@ These exist specifically so a second copy doesn't drift. Check here before writi
 - `lib/notificationRoutes.ts` — `noteTarget(type, jobId, dashboardPath)`; unknown types fall back to the dashboard root.
 - `lib/imageCompress.ts` — `compressImage(file, profile)`; **every failure path returns the ORIGINAL file**.
 - `lib/platformStatus.ts`, `lib/servicePricing.ts` — already session-cached with the same module-level `cache` + `inflight` pattern as `myProfile`.
+- `lib/jobRules.ts` — the pure job predicates (`photosMissing`, `addressMissing`, `canRemoveRequest`, `canWithdraw`, `autopayNoteText`, the client's fee-inclusive total/balance). Pure on purpose: the mobile app syncs it. Old component files re-export them.
 - Also: `chatParse.ts`, `chatUnread.ts`, `jobCode.ts`, `recurrence.ts`, `checklistTemplates.ts`, `stripeRequirements.ts`, `contractCopy.ts`, `contractorGuide.ts`, `blogDb.tsx`, `analytics.ts`, `respTime.ts`, `reviewPrompt.ts`.
 
 ## Service categories — keep these in sync

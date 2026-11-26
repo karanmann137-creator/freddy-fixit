@@ -32,6 +32,7 @@ import JobsCalendar from "@/components/JobsCalendar";
 import JobTimer from "@/components/JobTimer";
 import JobChecklist from "@/components/JobChecklist";
 import JobPhotos, { photosMissing } from "@/components/JobPhotos";
+import { canWithdraw } from "@/lib/jobRules";
 import JobExpenses, { type JobExpense } from "@/components/JobExpenses";
 import ContractPanel, { CONTRACT_ANCHOR } from "@/components/ContractPanel";
 import BidChat from "@/components/BidChat";
@@ -94,20 +95,9 @@ const STAGE_MATCH: Record<string, (j: any) => boolean> = {
   working:   j => j.status === "in_progress",
   payment:   j => j.status === "pending_confirmation" || (j.status === "completed" && j.payment_status === "held"),
 };
-// Mirrors the server guard `job_money_block()`, which `withdraw_job()` calls.
-// Withdrawal HARD-DELETES the job and every child cascades, so the DB refuses it
-// the moment any money is attached. The button was rendered unconditionally, which
-// meant it sat there dead on every deposit-paid job with nothing on screen saying so.
-//
-// It is deliberately STRICTER than the server, in the two places the browser can't
-// see the whole truth: a milestone job holds real money per stage while
-// jobs.payment_status is still 'unpaid', and `processing` means a Stripe checkout
-// may be open right now. Over-hiding a destructive control costs a contractor one
-// email; over-showing it offers to delete the only pointer to a live charge.
-const canWithdraw = (j: any): boolean =>
-  (j?.payment_status ?? "unpaid") === "unpaid" &&
-  !j?.is_milestone &&
-  !j?.prepayment_id;
+// `canWithdraw(j)` — mirrors the server guard `job_money_block()`, deliberately
+// stricter — is imported from src/lib/jobRules.ts (pure, so the mobile app
+// shares it). The full reasoning moved with it.
 
 /**
  * Where this pro is actually going, and whether it is the real address.

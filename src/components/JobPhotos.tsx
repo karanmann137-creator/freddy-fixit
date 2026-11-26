@@ -21,9 +21,11 @@ import FadeImg from "@/components/FadeImg";
 // camera first, but a pro who shot the photo in another app can still attach it
 // rather than being forced to re-take it on the spot.
 
-// Must match public.photo_rules_start() in the database. Jobs created before
-// this were never prompted for a before photo, so they are not blocked on one.
-export const PHOTO_RULES_START = Date.parse("2026-08-02T00:00:00Z");
+// PHOTO_RULES_START, beforeRequired and photosMissing live in src/lib/jobRules.ts
+// (pure, so the mobile app shares them) and are re-exported here unchanged, so
+// every existing `from "@/components/JobPhotos"` import still resolves.
+import { PHOTO_RULES_START, beforeRequired, photosMissing } from "@/lib/jobRules";
+export { PHOTO_RULES_START, beforeRequired, photosMissing };
 
 const MAX_BYTES = 10 * 1024 * 1024; // matches the bucket's 10MB cap
 const OK_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
@@ -35,19 +37,6 @@ const OK_EXTS = ["jpg", "jpeg", "png", "webp", "heic", "heif"];
 function looksLikePhoto(f: File): boolean {
   if (f.type) return OK_TYPES.includes(f.type) || f.type.startsWith("image/");
   return OK_EXTS.includes((f.name.split(".").pop() || "").toLowerCase());
-}
-
-export function beforeRequired(job: any): boolean {
-  const created = Date.parse(job?.created_at ?? "");
-  return !Number.isFinite(created) || created >= PHOTO_RULES_START;
-}
-
-/** What the contractor still owes on this job, in plain words. Empty = done. */
-export function photosMissing(job: any): string[] {
-  const out: string[] = [];
-  if (!job?.before_photo_path && beforeRequired(job)) out.push("a before photo");
-  if (!job?.completion_photo_path) out.push("a photo of the finished work");
-  return out;
 }
 
 type Kind = "before" | "after";

@@ -59,7 +59,7 @@ Columns `jobs.before_photo_path` / `before_photo_at` / `after_photo_at`. Both li
 
 **Grandfathering via `photo_rules_start()`** = `2026-08-02 00:00:00+00`: the *before* rule applies only to jobs created on/after it; the *after* rule applies to everyone. This stops an in-flight job's payment being stranded by a rule its pro was never shown.
 
-`src/components/JobPhotos.tsx` exports **`photosMissing(job)`** — the single source of truth used by the gate, the dimmed button, the inline hint and the attention card, so those four can never disagree. `accept="image/*"` **without `capture`** so a pro can attach a photo already taken elsewhere.
+`src/components/JobPhotos.tsx` exports **`photosMissing(job)`** (defined in `src/lib/jobRules.ts`, so the mobile app shares it) — the single source of truth used by the gate, the dimmed button, the inline hint and the attention card, so those four can never disagree. `accept="image/*"` **without `capture`** so a pro can attach a photo already taken elsewhere.
 
 **The uploader is styled as a payment gate, not as an optional extra (2026-08-31).** It previously read as one more grey panel among a dozen on a long card, and pros were reaching "Mark complete" — the button that releases their money — before noticing it was disabled. An outstanding photo now carries an amber/orange treatment and states the consequence in the panel itself rather than only in the hint underneath. The urgency is driven by `photosMissing(job)`, so it clears itself the moment both photos land and cannot disagree with the gate. Its section is `A_PHOTOS`, so the attention row lands on the uploader directly (see the anchor note in Frontend).
 

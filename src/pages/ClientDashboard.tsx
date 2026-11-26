@@ -49,6 +49,7 @@ import { jobCode } from "@/lib/jobCode";
 import { openDocument, money, docDate, type DocLine } from "@/lib/printDoc";
 import { jobPhotoThumbs } from "@/lib/docPhotos";
 import { jobFullyFunded, jobRefunded, jobBalanceDue } from "@/lib/jobFunding";
+import { estimateJobTotal, estimateJobBalance, jobFunded, autopayNoteParts } from "@/lib/jobRules";
 import { priceChangeMath, pcMoney, pcRateLabel } from "@/lib/priceChange";
 import { getDismissals, dismiss as dismissKey } from "@/lib/dismissals";
 import { searchTokens, matchesSearch } from "@/lib/dashSearch";
@@ -1467,12 +1468,10 @@ export default function ClientDashboard() {
   };
 
   const r2 = (n: number) => Math.round(n * 100) / 100;
-  function jobTotal(j: any) {
-    if (j?.total_charged != null) return Number(j.total_charged);
-    const amt = Number(j?.amount ?? 0);
-    const rate = (j?.id && waivedForJob === j.id) ? 0 : feeRate;
-    return r2(amt * (1 + rate));
-  }
+  // jobTotal / jobFunded / jobBalance moved to src/lib/jobRules.ts (shared with
+  // the mobile app). The two that read this page's fee state stay as one-line
+  // wrappers that pass `feeRate` and `waivedForJob` in; the arithmetic is unchanged.
+  function jobTotal(j: any) { return estimateJobTotal(j, feeRate, waivedForJob); }
   // Human copy for the fee line — always matches what jobTotal() (and Stripe) charge.
   function feeText(j: any) {
     if (j?.id && waivedForJob === j.id) return "Your service fee is waived on this job (referral reward).";
@@ -1486,7 +1485,6 @@ export default function ClientDashboard() {
     const r = Number(j?.deposit_rate);
     return r > 0 && r <= 1 ? r : depositRate;
   }
-  function jobFunded(j: any) { return Math.max(Number(j?.funded_amount) || 0, 0); }
   // Due at booking = the deposit share of the quote PLUS the whole service fee.
   // The fee is deliberately NOT split across the two charges: the receipt, the
   // price-change maths and the money-path health check all reconstruct the fee
@@ -1497,7 +1495,7 @@ export default function ClientDashboard() {
     const fee = r2(total - amt);
     return Math.min(r2(r2(amt * jobDepositRate(j)) + fee), total);
   }
-  function jobBalance(j: any) { return Math.max(r2(jobTotal(j) - jobFunded(j)), 0); }
+  function jobBalance(j: any) { return estimateJobBalance(j, feeRate, waivedForJob); }
   // `jobFullyFunded` is imported from src/lib/jobFunding — it used to be defined
   // here, falling back to `jobBalance(j) <= 0.005` whenever `fully_funded` was
   // absent. That fallback leaned on `jobTotal()`, which SYNTHESISES a total from
@@ -1505,10 +1503,11 @@ export default function ClientDashboard() {
   // job with no payments read as fully funded. The shared predicate mirrors the
   // generated column instead and answers FALSE when it cannot tell.
   //
-  // The four functions ABOVE stay local on purpose. They are the pre-checkout
-  // ESTIMATE — "due now / due when the work is done" — which needs the live fee
-  // and deposit rates and is a genuinely different question from "what is
-  // outstanding on a charged job". Do not fold them into the shared module.
+  // The four functions ABOVE are the pre-checkout ESTIMATE — "due now / due when
+  // the work is done" — which needs the live fee and deposit rates and is a
+  // genuinely different question from "what is outstanding on a charged job".
+  // Do not fold them into src/lib/jobFunding (jobTotal/jobBalance's arithmetic
+  // lives in src/lib/jobRules.ts as estimateJobTotal/estimateJobBalance).
   // True when this job is actually split in two — a 100% deposit rate (or a job
   // stamped before the split existed) should read exactly as it always did.
   function depositSplit(j: any) { return jobTotal(j) - jobDueNow(j) > 0.005; }
@@ -1641,35 +1640,37 @@ export default function ClientDashboard() {
   // ONE renderer, mounted in BOTH balance panels, so the "we'll charge your
   // card" promise and the manual Pay button can never disagree about what is
   // about to happen. Renders nothing when there is no saved card — most jobs.
+  // The decision and the wording are `autopayNoteParts` in src/lib/jobRules.ts
+  // (shared with the mobile app); this wrapper adds only the icon, colours and
+  // the on/off button.
   const autopayNote = (j: any, whenText: string) => {
-    if (!j?.stripe_payment_method_id) return null;
-    const err = j.autopay_last_error as string | null;
-    const attempts = Number(j.autopay_attempts || 0);
+    const note = autopayNoteParts(j, whenText, jobBalance(j));
+    if (!note) return null;
+    const body = note.parts.map((p, i) => (typeof p === "string" ? p : <strong key={i}>{p.strong}</strong>));
     const line = { fontSize:".82rem", lineHeight:1.5, marginBottom:".55rem" };
     const link = {
       background:"none", border:"none", padding:".5rem 0", minHeight:44, cursor:"pointer",
       fontFamily:"'DM Sans',sans-serif", fontSize:".78rem", color:"rgba(var(--ff-muted), .8)",
       textDecoration:"underline", display:"inline-flex", alignItems:"center",
     } as const;
-    if (err) return (
+    if (note.kind === "failed") return (
       <div style={{ ...line, color:"var(--ff-warn)" }}>
         <Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />
-        We tried to charge your saved card and it didn't go through: {err}{" "}
-        {attempts < 3 ? "We'll try again tomorrow — or pay below to settle it now." : "We won't try again — please pay below."}
+        {body}
       </div>
     );
-    if (j.autopay_balance) return (
+    if (note.kind === "on") return (
       <div style={{ marginBottom:".55rem" }}>
         <div style={{ ...line, color:"rgba(var(--ff-muted), .8)", marginBottom:".15rem" }}>
           <Ic name="dollar" size={13} style={{ marginRight:4 }} />
-          Your card is saved, so the remaining <strong>${jobBalance(j).toFixed(2)}</strong> will be charged automatically {whenText}. It's still <strong>held</strong> — confirming the work is what releases it.
+          {body}
         </div>
         <button style={link} disabled={busyAutopay} onClick={() => setAutopay(false)}>Turn off automatic payment</button>
       </div>
     );
     return (
       <div style={{ marginBottom:".55rem" }}>
-        <div style={{ ...line, color:"rgba(var(--ff-muted), .8)", marginBottom:".15rem" }}>Automatic payment is off — pay the balance yourself below.</div>
+        <div style={{ ...line, color:"rgba(var(--ff-muted), .8)", marginBottom:".15rem" }}>{body}</div>
         <button style={link} disabled={busyAutopay} onClick={() => setAutopay(true)}>Turn it back on</button>
       </div>
     );

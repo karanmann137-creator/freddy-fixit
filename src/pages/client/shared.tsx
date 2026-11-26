@@ -59,26 +59,10 @@ export const STATUS_META: Record<string, { icon: string; label: string; color: s
   cancelled:   { icon: "x-circle", label: "Cancelled",          color: "var(--ff-danger)", tone: "danger",  rowTone: "neutral" },
 };
 
-// Can the client actually delete this request? `remove_client_request` is guarded
-// server-side by `job_money_block()`, so on a paid job the button could only ever
-// raise — and it was rendered on every request that wasn't already cancelled.
-//
-// A COMPLETED request is the sharp case and the reason this exists. The RPC's
-// assigned branch skips completed jobs when it cancels them, but still writes
-// `client_requests.status = 'cancelled'` — so on a finished job that was never
-// charged, the button doesn't fail loudly, it quietly relabels a completed job in
-// the client's own history as cancelled. Hiding it is the fix; the RPC is right to
-// keep its guard.
-//
-// `job` is the loaded job for this request, or null where we don't have it (the
-// history list). Status alone answers those rows.
-export const canRemoveRequest = (r: any, job: any): boolean => {
-  if (!r || r.status === "cancelled" || r.status === "completed") return false;
-  if (!job) return true;
-  if (["held", "released", "disputed", "processing"].includes(job.payment_status ?? "unpaid")) return false;
-  if (job.is_milestone || job.prepayment_id) return false;
-  return !["in_progress", "pending_confirmation", "completed"].includes(job.status);
-};
+// `canRemoveRequest(r, job)` — can the client actually delete this request? —
+// lives in src/lib/jobRules.ts (pure, so the mobile app shares it) and is
+// re-exported here unchanged, so every existing import still resolves.
+export { canRemoveRequest } from "@/lib/jobRules";
 
 /**
  * What a client can search their own requests by.

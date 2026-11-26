@@ -80,7 +80,8 @@ Turning autopay back **on** also clears `autopay_last_error` and resets
 a deposit on a job whose signed agreement states the balance is due on
 completion; the switch exists so they can say no, not so they have to say yes
 twice. The UI is `autopayNote(job, whenText)` in `ClientDashboard` — **ONE
-renderer mounted in BOTH balance panels**, so the "we'll charge your card"
+renderer mounted in BOTH balance panels** (its decision and wording are
+`autopayNoteParts` / `autopayNoteText` in `src/lib/jobRules.ts`, shared with the app), so the "we'll charge your card"
 promise and the manual Pay button can never disagree about what is about to
 happen. It renders nothing when there is no saved card, which is most jobs. A
 decline shows the plain-English Stripe reason plus either "we'll try again

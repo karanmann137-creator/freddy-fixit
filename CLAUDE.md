@@ -229,7 +229,7 @@ Other money rules:
 - **`askConfirm` only settles when `<ConfirmDialog>` closes** — forget to mount it and the button hangs forever with no error.
 - Inline styles can't express `:hover`/`@keyframes` — both dashboards carry a scoped `.ffdash` `<style>` block. Pages outside `.ffdash` (Login, AuthCallback, UpdatePassword) need an inline `dim(on)` helper. **An inline `style` attribute beats the injected stylesheet.**
 - **`Ic`'s glyphs are hand-copied Lucide paths, not the package.** A missing glyph renders **blank**, not an error. Add the glyph; do not reach for a package.
-- **`photo_rules_start()` lives in three places** — the DB function, `JobPhotos.tsx`, and `supabase/functions/visit-reminder/index.ts`. Change one, change all three.
+- **`photo_rules_start()` lives in three places** — the DB function, `src/lib/jobRules.ts` (re-exported by `JobPhotos.tsx`), and `supabase/functions/visit-reminder/index.ts`. Change one, change all three.
 - **`upsertMeta` has exactly ONE copy** (`src/lib/seo.ts`) and mutates the existing head element **in place**. A wrong canonical throws no error — you learn about it from a ranking drop weeks later.
 - **Normalise, never rewrite, a job description.** `tidyDescription()` fixes spacing/case/punctuation only; a contractor prices the job off that text.
 - Fixed-count grids use `repeat(N, minmax(0,1fr))` (`auto-fit` is **not** a drop-in); auto-fit uses `minmax(min(NNNpx,100%), 1fr)`; page padding is `clamp(1rem, 4vw, 1.5rem)`. `svg` is excluded from the injected `max-width` rule so `Ic` icons don't shrink.

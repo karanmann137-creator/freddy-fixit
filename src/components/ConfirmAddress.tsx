@@ -35,21 +35,10 @@ import AddressAutocomplete from "@/components/AddressAutocomplete";
 // the address" after confirming still has to land somewhere.
 export const ADDRESS_ANCHOR = "ffc-address";
 
-/**
- * The ONE answer to "does this job still need an address?".
- *
- * Shared by the panel, both Pay-deposit buttons and `payForJob()`, so the button
- * and the handler can never disagree — the same idiom as `photosMissing`,
- * `canWithdraw` and `canRemoveRequest`.
- *
- * Note it is keyed on the COLUMN being empty, not on a date or a flag. A job
- * that predates this feature and was already paid for has no `service_address`
- * and would read as "missing" — which is exactly why only the DEPOSIT buttons
- * consult it and the balance buttons never do. Gating a balance on this would
- * stall money that is already owed on a job whose pro has been on site.
- */
-export const addressMissing = (job: any): boolean =>
-  !String(job?.service_address || "").trim();
+// `addressMissing(job)` — the ONE answer to "does this job still need an
+// address?" — lives in src/lib/jobRules.ts (pure, so the mobile app shares it)
+// and is re-exported here unchanged, so every existing import still resolves.
+export { addressMissing } from "@/lib/jobRules";
 
 const card: React.CSSProperties = {
   margin: "0 0 1rem", padding: "1rem 1.1rem", borderRadius: "12px",
