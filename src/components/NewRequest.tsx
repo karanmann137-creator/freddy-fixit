@@ -27,6 +27,7 @@ import { questionsFor, answerSummary, type JobAnswers } from "@/lib/jobQuestions
 import { trackEvent } from "@/lib/analytics";
 import { validatePhone, fmtPhone } from "@/lib/emailValidation";
 import { useStoredDraft, useDraftAutosave, clearDraft, NEWREQUEST_DRAFT_KEY, dStr, dArr, dNum, dBool } from "@/lib/requestDraft";
+import { todayLocalISO } from "@/lib/jobRules";
 
 const TOTAL = 4;
 // One short, plain-language line per step — matches ClientOnboarding's
@@ -125,12 +126,20 @@ export default function NewRequest() {
   const [step, setStep] = useState(() => dNum(draft, "step", 1, 1, TOTAL));
   const [tags, setTags] = useState<string[]>(() => dArr(draft, "tags"));
   const [answers, setAnswers] = useState<JobAnswers>(() => {
-    // Free-form id->string map, so there's no fixed key list to validate against.
-    // Keep only the string values and drop anything else.
+    // Free-form id->answer map, so there's no fixed key list to validate against.
+    // JobAnswers is `Record<string, string | string[]>` — the ARRAY case is a
+    // `multi: true` question (jobQuestions.ts), and this restore used to keep
+    // only `typeof v === "string"`, so every multi-select answer a client had
+    // given was silently dropped the moment their draft came back. Saving was
+    // never the problem: JSON.stringify preserves arrays fine.
+    // Keep strings and string arrays; drop anything else.
     const raw = draft?.answers;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out: JobAnswers = {};
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+      else if (Array.isArray(v) && v.every(x => typeof x === "string")) out[k] = v as string[];
+    }
     return out;
   });
   const [detectedFor, setDetectedFor] = useState(() => dStr(draft, "detectedFor"));
@@ -180,7 +189,10 @@ export default function NewRequest() {
     setSliderIdx(idx);
     setRecurringFrequency(SLIDER_STOPS[idx]);
   };
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // Calgary's today, not UTC's. toISOString() rolls the date over at 17:00
+  // (18:00 in winter) local, which greyed today out of the picker below with
+  // nothing on screen to explain it. See todayLocalISO() in lib/jobRules.
+  const todayStr = todayLocalISO();
   const addDate = () => {
     if (!newDate) return;
     setRecurringDates(prev => prev.includes(newDate) ? prev : [...prev, newDate].sort());

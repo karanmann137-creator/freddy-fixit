@@ -9,10 +9,20 @@ export type JobExpense = { id: string; job_id: string; label: string; amount: nu
 
 const inp = { padding: ".45rem .6rem", background: "rgba(var(--ff-fg), .06)", border: "var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius: "8px", color: "var(--ff-text)", fontFamily: "inherit", fontSize: ".82rem", boxSizing: "border-box" as const };
 
-export default function JobExpenses({ jobId, items, jobAmount, onAdd, onDelete, onError }: {
+export default function JobExpenses({ jobId, items, payout, onAdd, onDelete, onError }: {
   jobId: string;
   items: JobExpense[];
-  jobAmount?: number | null; // agreed job price -> shows estimated profit for this job
+  // What this contractor actually receives on this job, worked out by the
+  // caller. This used to be `jobAmount` (the agreed price) with a hard-coded
+  // `* 93 / 100` below — the SIXTH copy of the commission rate, and the one
+  // that would have gone silently wrong the day platform_commission_rate()
+  // changed. ContractorDashboard's netPayout(job) is the one answer: it
+  // prefers jobs.contractor_payout when the job has been paid out, and
+  // otherwise reads the live rate via getCommissionRate(). It returns null
+  // while the rate is still loading or unreadable, and null here means we
+  // simply don't show the payout or profit line — a failed read is never a
+  // zero and never a guess.
+  payout?: number | null;
   onAdd: (row: JobExpense) => void;
   onDelete: (id: string) => void;
   onError: (msg: string) => void;
@@ -23,7 +33,7 @@ export default function JobExpenses({ jobId, items, jobAmount, onAdd, onDelete, 
   const [busy, setBusy] = useState(false);
 
   const total = items.reduce((s, e) => s + Number(e.amount || 0), 0);
-  const payout = jobAmount != null && Number(jobAmount) > 0 ? Math.round(Number(jobAmount) * 93) / 100 : null;
+  const net = payout != null && Number(payout) > 0 ? Number(payout) : null;
 
   const add = async () => {
     const amt = Number(amount);
@@ -81,12 +91,15 @@ export default function JobExpenses({ jobId, items, jobAmount, onAdd, onDelete, 
           {busy ? "…" : "Add"}
         </button>
       </div>
-      {(items.length > 0 || payout != null) && (
+      {(items.length > 0 || net != null) && (
         <div style={{ marginTop: ".6rem", fontSize: ".78rem", color: "rgba(var(--ff-muted), .7)", lineHeight: 1.55 }}>
           Costs so far: <strong style={{ color: "var(--ff-text)" }}>{"$" + total.toFixed(2)}</strong>
-          {payout != null && (
-            <> · Your payout (93%): <strong style={{ color: "var(--ff-text)" }}>{"$" + payout.toFixed(2)}</strong> · Est. profit:{" "}
-              <strong style={{ color: payout - total >= 0 ? "#22c55e" : "#ef4444" }}>{"$" + (payout - total).toFixed(2)}</strong></>
+          {net != null && (
+            // No "(93%)" here on purpose: the figure arrives already worked out,
+            // so a percentage in the label would be a second, un-sourced claim
+            // about the rate — the same mistake the arithmetic used to make.
+            <> · Your payout: <strong style={{ color: "var(--ff-text)" }}>{"$" + net.toFixed(2)}</strong> · Est. profit:{" "}
+              <strong style={{ color: net - total >= 0 ? "#22c55e" : "#ef4444" }}>{"$" + (net - total).toFixed(2)}</strong></>
           )}
         </div>
       )}

@@ -2649,7 +2649,7 @@ export default function ContractorDashboard() {
                               setRequoteOpen(o => ({ ...o, [job.id]: true }));
                             }} />
                           <JobChecklist job={job} role="contractor" onError={m => notify(m)} />
-                          <JobExpenses jobId={job.id} items={expenses.filter(e => e.job_id === job.id)} jobAmount={job.amount}
+                          <JobExpenses jobId={job.id} items={expenses.filter(e => e.job_id === job.id)} payout={netPayout(job)}
                             onAdd={r => setExpenses(p => [r, ...p])} onDelete={id => setExpenses(p => p.filter(e => e.id !== id))} onError={m => notify(m)} />
                           {/* Heading out: tappable map + on-my-way, side by side */}
                           <div {...jobAnchor(A_ONWAY, { display:"flex", gap:".6rem", flexWrap:"wrap" as const, alignItems:"stretch" })}>
@@ -2716,7 +2716,7 @@ export default function ContractorDashboard() {
                               setRequoteOpen(o => ({ ...o, [job.id]: true }));
                             }} />
                           <JobChecklist job={job} role="contractor" onError={m => notify(m)} />
-                          <JobExpenses jobId={job.id} items={expenses.filter(e => e.job_id === job.id)} jobAmount={job.amount}
+                          <JobExpenses jobId={job.id} items={expenses.filter(e => e.job_id === job.id)} payout={netPayout(job)}
                             onAdd={r => setExpenses(p => [r, ...p])} onDelete={id => setExpenses(p => p.filter(e => e.id !== id))} onError={m => notify(m)} />
                           {renderPriceChange(job)}
                         </>

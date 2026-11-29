@@ -30,6 +30,7 @@ import { useStoredDraft, useDraftAutosave, clearDraft, ONBOARDING_DRAFT_KEY, dSt
 import { compressImage } from "@/lib/imageCompress";
 import { scanImage, shouldBlock, rejectMessage } from "@/lib/imageSafety";
 import { detectJobSplit, type SplitPart } from "@/lib/jobSplit";
+import { todayLocalISO } from "@/lib/jobRules";
 import SplitJobDialog from "@/components/SplitJobDialog";
 
 export const SERVICES = [
@@ -359,12 +360,20 @@ export default function ClientOnboarding() {
   // doesn't have their edits silently overwritten.
   const [tags, setTags]                   = useState<string[]>(() => dArr(draft, "tags"));
   const [answers, setAnswers]             = useState<JobAnswers>(() => {
-    // Answers are a free-form id->string map, so there's no fixed key list to
-    // validate against. Keep only the string values and drop anything else.
+    // Answers are a free-form id->answer map, so there's no fixed key list to
+    // validate against. JobAnswers is `Record<string, string | string[]>` — the
+    // ARRAY case is a `multi: true` question (jobQuestions.ts), and this restore
+    // used to keep only `typeof v === "string"`, so every multi-select answer a
+    // client had given was silently dropped the moment their draft came back.
+    // Saving was never the problem: JSON.stringify preserves arrays fine.
+    // Keep strings and string arrays; drop anything else.
     const raw = draft?.answers;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out: JobAnswers = {};
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+      else if (Array.isArray(v) && v.every(x => typeof x === "string")) out[k] = v as string[];
+    }
     return out;
   });
   const [detectedFor, setDetectedFor]     = useState(() => dStr(draft, "detectedFor"));
@@ -456,7 +465,10 @@ export default function ClientOnboarding() {
     setSliderIdx(idx);
     setRecurringFrequency(SLIDER_STOPS[idx]);
   };
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // Calgary's today, not UTC's. toISOString() rolls the date over at 17:00
+  // (18:00 in winter) local, which greyed today out of the picker below with
+  // nothing on screen to explain it. See todayLocalISO() in lib/jobRules.
+  const todayStr = todayLocalISO();
   const addDate = () => {
     if (!newDate) return;
     setRecurringDates(prev => prev.includes(newDate) ? prev : [...prev, newDate].sort());
@@ -909,19 +921,27 @@ export default function ClientOnboarding() {
        * still sent in full and still describe the whole job — they are what the
        * client gets if the split is refused, which must never be nothing.
        *
-       * The answer summary and tag list ride on EXACTLY ONE part (`i === 0`):
-       * they were answered about the primary service, and repeating them on a
-       * masonry job that never asked them is noise a pro prices against.
+       * The answer summary and tag list ride on EXACTLY ONE part: they were
+       * answered about the primary service, and repeating them on a masonry job
+       * that never asked them is noise a pro prices against. That part is the
+       * one that DETECTED `primaryService`, not part 1 — this used to be
+       * `i === 0`, so a client whose answers were about the second part had them
+       * folded onto the first part's description and the pro pricing the trade
+       * they belong to never saw them. NewRequest.tsx had the right version;
+       * this is the same `extrasOn` computation.
        *
        * `budget_min` is per-part, from the price book for that part's own trade
        * — a shared floor would quote the TV job's starting price on the pathway.
        */
       if (splitParts && splitParts.length >= 2) {
+        // findIndex returns -1 when no part detected the service the client
+        // picked by hand; the answers then ride on part 1 rather than vanish.
+        const extrasOn = Math.max(0, splitParts.findIndex(p => p.service === primaryService));
         metadata.split_jobs = splitParts.map((p, i) => {
           const floor = floorFor(p.service, pricing);
           return {
             service_needed: p.service,
-            job_description: composedPart(p.description, i === 0),
+            job_description: composedPart(p.description, i === extrasOn),
             budget_min: floor == null ? "" : String(floor),
           };
         });

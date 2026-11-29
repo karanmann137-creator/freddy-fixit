@@ -23,6 +23,29 @@
 /** Round to cents the same way every other money path in the app does. */
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+// ── Today, in Calgary (found porting the request form to the app) ───────────
+
+/**
+ * Today's date as YYYY-MM-DD, in CALGARY time — the ONE answer for any date
+ * input's `min`, `max` or default value.
+ *
+ * WHY THIS EXISTS. Two date pickers computed it as
+ * `new Date().toISOString().slice(0, 10)`, and `toISOString()` is UTC. Calgary
+ * is UTC-6 (MDT) or UTC-7 (MST), so from 17:00 (18:00 in winter) local onwards
+ * that string is ALREADY TOMORROW: a client picking dates in the evening found
+ * today greyed out in the picker, with nothing on screen explaining why. The
+ * same class of bug as bare `to_char()` on a `timestamptz` on the DB side, and
+ * `public.ff_local_ts(ts)` is the answer there.
+ *
+ * `en-CA` is the locale whose short date format IS `YYYY-MM-DD`, so this needs
+ * no re-assembly from parts. Pure: no DOM, no window — the app syncs this file,
+ * and a phone set to another time zone must still see Calgary's today, because
+ * the contractor who turns up is in Calgary.
+ */
+export function todayLocalISO(now: Date = new Date()): string {
+  return now.toLocaleDateString("en-CA", { timeZone: "America/Edmonton" });
+}
+
 // ── Job photos (moved from src/components/JobPhotos.tsx) ───────────────────
 
 // Must match public.photo_rules_start() in the database. Jobs created before
