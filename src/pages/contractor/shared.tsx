@@ -97,6 +97,49 @@ export const ffInp = { width:"100%", padding:".5rem .6rem", background:"rgba(var
 export const ffLbl = { fontSize:".66rem", textTransform:"uppercase" as const, letterSpacing:".08em", color:"rgba(var(--ff-muted), .45)", marginBottom: "var(--ff-s1)" };
 
 /**
+ * THE breakdown predicate. Three readers asked the same question three times:
+ * `QuoteBreakdown` (to decide whether to show "Itemised total"),
+ * `quoteTotal()` in ContractorDashboard (to decide which number to SEND), and
+ * — from 2026-11-29 — the three typed-total inputs, to decide whether the
+ * figure a pro types is still going anywhere.
+ *
+ * That last reader is why these moved here. `quoteTotal()` returns the
+ * breakdown sum whenever ANY line is filled, so the typed total is silently
+ * dropped the moment a pro enters a labour figure — they could type $600,
+ * itemise $450, and send $450 with the form still showing $600. One predicate,
+ * shared by every reader, is the repo's own rule and the only way the disabled
+ * field, the shown total and the sent amount can't disagree.
+ *
+ * `"" ` and null are "not entered"; 0 IS entered (a waived call-out is a real
+ * answer), which is why the test is `!== "" && != null` and not truthiness.
+ * `breakdownSum` then uses truthiness deliberately — an unfilled line
+ * contributes nothing, and `Number("")` is 0 anyway.
+ */
+export const BREAKDOWN_KEYS = ["labour", "parts", "callout"] as const;
+
+export function hasBreakdown(v: any): boolean {
+  return BREAKDOWN_KEYS.some(k => v?.[k] !== "" && v?.[k] != null);
+}
+
+export function breakdownSum(v: any): number {
+  return BREAKDOWN_KEYS.reduce((t, k) => t + (v?.[k] ? Number(v[k]) : 0), 0);
+}
+
+/**
+ * The note that sits where a typed total used to be editable. Shared so the
+ * bid form, the requote form and the propose form say the same sentence — and
+ * so none of them can be left showing an input that goes nowhere.
+ */
+export function ItemisedTotalNote({ v }: { v: any }) {
+  return (
+    <div style={{ padding:"var(--ff-s2) var(--ff-s3)", borderRadius:"8px", background:"rgba(var(--ff-fg), .04)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", fontSize:".78rem", color:"rgba(var(--ff-muted), .75)", lineHeight:1.45, flexBasis:"100%", width:"100%", boxSizing:"border-box" as const }}>
+      Your price is <strong style={{ color:"var(--ff-text)" }}>{money(breakdownSum(v))}</strong> — added up from the breakdown below.
+      <span style={{ display:"block", marginTop:"var(--ff-s1)", fontSize:".72rem", color:"rgba(var(--ff-muted), .55)" }}>Clear the labour, parts and call-out boxes to type one price instead.</span>
+    </div>
+  );
+}
+
+/**
  * `target` is the suggested bid — 25% under the category average, computed by
  * `targetBid()` (2026-09-11). It is passed at the BID call site only.
  *
@@ -111,8 +154,8 @@ export const ffLbl = { fontSize:".66rem", textTransform:"uppercase" as const, le
  */
 export function QuoteBreakdown({ v, on, calloutHint, price, target }: { v: any; on: (patch: any) => void; calloutHint?: number | null; price?: ServicePrice | null; target?: number | null }) {
   const keys: [string,string,string][] = [["labour","Labour",""],["parts","Parts",""],["callout","Call-out", calloutHint != null ? String(calloutHint) : ""]];
-  const any = ["labour","parts","callout"].some(k => v?.[k] !== "" && v?.[k] != null);
-  const sum = ["labour","parts","callout"].reduce((t,k) => t + (v?.[k] ? Number(v[k]) : 0), 0);
+  const any = hasBreakdown(v);
+  const sum = breakdownSum(v);
   const hasRef = !!price && (price.base_price != null || (price.typical_low != null && price.typical_high != null));
   const tgt = target != null && isFinite(Number(target)) && Number(target) > 0 ? Math.round(Number(target)) : null;
   return (

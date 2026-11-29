@@ -1,7 +1,7 @@
 // Extracted from src/pages/ContractorDashboard.tsx on 2026-11-12 (mechanical move, no behaviour change).
 // Props are exactly the parent-component values this tab reads.
 import { searchTokens, matchesSearch } from "@/lib/dashSearch";
-import { openJobSearchFields, ffInp, QuoteBreakdown } from "./shared";
+import { openJobSearchFields, ffInp, QuoteBreakdown, ItemisedTotalNote, hasBreakdown } from "./shared";
 import { Ic } from "@/components/Ic";
 import DashSearch from "@/components/DashSearch";
 import { freqLabel } from "@/lib/recurrence";
@@ -32,8 +32,13 @@ export default function ContractorAvailableTab(props: {
   hiding: string | null;
   openQuote: (r: any) => Promise<void>;
   quoteBusy: string | null;
+  // Opens the bid form seeded from the BID ROW, not from this list row — see
+  // the comment on `editBid` in ContractorDashboard.tsx. It owns the
+  // `setBidOpen` call itself, so a failed read opens nothing.
+  editBid: (r: any) => Promise<void>;
+  editBidBusy: string | null;
 }) {
-  const { search, availableJobs, contractor, setActiveTab, s, setSearch, priceFor, pricing, bidOpen, setBidOpen, bid, setBidChat, bidForm, setBid, busyBid, placeBid, hideJob, hiding, openQuote, quoteBusy } = props;
+  const { search, availableJobs, contractor, setActiveTab, s, setSearch, priceFor, pricing, bidOpen, setBidOpen, bid, setBidChat, bidForm, setBid, busyBid, placeBid, hideJob, hiding, openQuote, quoteBusy, editBid, editBidBusy } = props;
   return (
     (() => {
           const openTokens = searchTokens(search);
@@ -250,7 +255,12 @@ export default function ContractorAvailableTab(props: {
                             >
                               <Ic name="download" size={13} style={{ marginRight:4 }} />{quoteBusy === r.id ? "Opening…" : "Quote"}
                             </button>
-                            <button onClick={() => setBidOpen(pp => ({ ...pp, [r.id]: true }))} style={{ background:"none", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .18)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".78rem", fontWeight:600, cursor:"pointer", minHeight:"44px", padding:".35rem .7rem" }}>Edit bid</button>
+                            {/* Reads the bid row before it opens the form. The
+                                plain setBidOpen it used to call opened a form
+                                seeded from THIS row, which carries no
+                                breakdown and no assumptions — so "Update bid"
+                                erased both. */}
+                            <button onClick={() => editBid(r)} disabled={editBidBusy === r.id} style={{ background:"none", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .18)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".78rem", fontWeight:600, cursor: editBidBusy === r.id ? "default" : "pointer", opacity: editBidBusy === r.id ? .55 : 1, minHeight:"44px", padding:".35rem .7rem" }}>{editBidBusy === r.id ? "Opening…" : "Edit bid"}</button>
                           </div>
                         </div>
                       );
@@ -304,6 +314,13 @@ export default function ContractorAvailableTab(props: {
                           <input type="number" min="0" placeholder="Ballpark low $" value={bidForm[r.id]?.price_low ?? (r.my_price_low != null ? String(r.my_price_low) : "")} onChange={e => setBid(r.id, { price_low: e.target.value })} style={{ flex:"1 1 130px", minWidth:0, maxWidth:"170px", padding:".5rem .6rem", background:"rgba(var(--ff-fg), .06)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".85rem" }} />
                           <input type="number" min="0" placeholder="Ballpark high $" value={bidForm[r.id]?.price_high ?? (r.my_price_high != null ? String(r.my_price_high) : "")} onChange={e => setBid(r.id, { price_high: e.target.value })} style={{ flex:"1 1 130px", minWidth:0, maxWidth:"170px", padding:".5rem .6rem", background:"rgba(var(--ff-fg), .06)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".85rem" }} />
                         </>
+                      ) : hasBreakdown(bidForm[r.id]) ? (
+                        // The typed total goes NOWHERE once a breakdown line is
+                        // filled — `quoteTotal` returns the sum. Leaving the
+                        // input live let a pro type $600, itemise $450 and send
+                        // $450 with $600 still on screen. Show the real figure
+                        // instead of an input that lies.
+                        <ItemisedTotalNote v={bidForm[r.id]} />
                       ) : (
                         // Was a flat width:100px. At the 16px minimum every
                         // touch field now carries (see main.tsx), "Price $"

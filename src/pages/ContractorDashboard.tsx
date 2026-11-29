@@ -157,7 +157,7 @@ import { jobIsLive } from "@/lib/jobStage";
 import { DASH_NAV_EVENT, readDashNavFromUrl, clearDashNavFromUrl, type DashNavDetail } from "@/lib/notificationRoutes";
 import { needsFor, pendingText, disabledText } from "@/lib/stripeRequirements";
 import FadeImg from "@/components/FadeImg";
-import { ffInp, QuoteBreakdown, contractorMissing, contractorGaps, type ProfileGap } from "./contractor/shared";
+import { ffInp, QuoteBreakdown, ItemisedTotalNote, hasBreakdown, breakdownSum, contractorMissing, contractorGaps, type ProfileGap } from "./contractor/shared";
 import ContractorAvailableTab from "./contractor/ContractorAvailableTab";
 import ContractorProfileTab from "./contractor/ContractorProfileTab";
 import ContractorEarningsTab from "./contractor/ContractorEarningsTab";
@@ -179,10 +179,13 @@ const A_PHOTOS   = "ffp-photos";
 const A_ONWAY    = "ffp-onway";
 const A_BALANCE  = "ffp-balance";
 
+// The breakdown wins over the typed total — see `hasBreakdown` in
+// contractor/shared.tsx for why that predicate is shared rather than repeated
+// here. The three forms that feed this function now DISABLE their typed-total
+// input while a breakdown line is filled, so the number a pro can see is
+// always the number this returns.
 function quoteTotal(f: any): number | null {
-  const keys = ["labour","parts","callout"];
-  const any = keys.some(k => f?.[k] !== "" && f?.[k] != null);
-  if (any) return keys.reduce((t,k) => t + (f[k] ? Number(f[k]) : 0), 0);
+  if (hasBreakdown(f)) return breakdownSum(f);
   return f?.amount ? Number(f.amount) : null;
 }
 
@@ -893,6 +896,12 @@ export default function ContractorDashboard() {
     let total = wt ? null : quoteTotal(f);
     if (!wt && total == null && r.my_amount != null) total = Number(r.my_amount);
     if (!wt && total == null) { notify("Enter your bid amount or an itemised breakdown."); return; }
+    // `place_bid` only rejects a NULL price, so an all-zero breakdown would be
+    // accepted as a $0 bid server-side. Browser-side money predicates are
+    // deliberately stricter than the server — and this is the one case the
+    // typed-total field no longer covers, since it's hidden while a breakdown
+    // line is filled. The note in its place says how to get back to typing one.
+    if (!wt && !(Number(total) > 0)) { notify("Your bid needs to be more than $0 — fill in the labour, parts or call-out amounts, or clear them and type one price."); return; }
     // A walkthrough-first bid carries no firm price, so the ballpark range IS the
     // number the client compares. place_bid enforces all three of these server-side
     // too; checking here means the pro sees our wording, not a raw Postgres error.
@@ -939,6 +948,60 @@ export default function ContractorDashboard() {
   };
 
   const setBid = (id: string, patch: any) => setBidForm(p => ({ ...p, [id]: { ...{ amount:"", message:"" }, ...(p[id] ?? {}), ...patch } }));
+
+  // ── "Edit bid" reads the BID ROW, and that is the whole fix ─────────────────
+  // `place_bid` is a full-overwrite upsert with no coalesce, so whatever this
+  // form holds is what the bid becomes. The form used to open seeded from the
+  // open-jobs row, and `list_open_jobs` carries only `my_amount`, `my_message`
+  // and the range — NOT the labour/parts/call-out split, the assumptions, or
+  // `subject_to_inspection`. So a pro who pressed "Edit bid" to reword their
+  // message and pressed "Update bid" silently erased their itemisation and
+  // their assumptions. No error, and the only surface that would have shown
+  // them the loss is the printable quote.
+  //
+  // Fixing it server-side with a coalesce was the wrong direction: it would
+  // make CLEARING a field impossible, which is a second silent failure aimed
+  // the other way. The form has to hold the truth before it can overwrite it.
+  //
+  // This deliberately reuses the select shape and the failed-read-vs-no-row
+  // split from `openQuote` below — same question, same two sentences, because
+  // "we couldn't tell" and "there is no bid" are not fixed by the same action.
+  // A failed read opens NOTHING: opening an empty form on an existing bid is
+  // precisely the data loss this exists to stop.
+  const [editBidBusy, setEditBidBusy] = useState<string | null>(null);
+  const editBid = async (r: any) => {
+    const me = contractor?.id;
+    if (!me) { notify("We couldn't tell which account you're signed in as — refresh the page and try again."); return; }
+    setEditBidBusy(r.id);
+    try {
+      const { data: b, error } = await supabase.from("bids")
+        .select("amount, labour_amount, parts_amount, callout_fee, assumptions, message, price_low, price_high, subject_to_inspection, walkthrough_requested")
+        .eq("request_id", r.id).eq("contractor_id", me).maybeSingle();
+      if (error) { notify("We couldn't load your bid just now — refresh the page and try again."); return; }
+      if (!b) { notify("We couldn't find your bid on this job. If you just placed it, refresh the page."); return; }
+      const str = (x: any) => (x == null ? "" : String(x));
+      setBidForm(p => ({ ...p, [r.id]: {
+        amount: str(b.amount),
+        message: b.message ?? "",
+        labour: str(b.labour_amount),
+        parts: str(b.parts_amount),
+        callout: str(b.callout_fee),
+        assumptions: b.assumptions ?? "",
+        subject: !!b.subject_to_inspection,
+        price_low: str(b.price_low),
+        price_high: str(b.price_high),
+        // Not read back from the row: the pro re-states it if they want it,
+        // and `place_bid` records it as false otherwise. Carrying a stale
+        // "used the base price" claim through an edit that changed the price
+        // would be a false statement on the bid.
+        used_base_price: false,
+        walkthrough: !!b.walkthrough_requested,
+      } }));
+      setBidOpen(prev => ({ ...prev, [r.id]: true }));
+    } finally {
+      setEditBidBusy(null);
+    }
+  };
 
   // Contractor proposes a price change at any live stage, up until payout.
   // On an unpaid job the client just re-approves the schedule; on a held job the
@@ -1139,7 +1202,13 @@ export default function ContractorDashboard() {
                 </div>
               </div>
             )}
-            <input type="number" min="0" value={rf.amount} placeholder="New total price $" onChange={e => setRf({ amount: e.target.value })} style={ffInp} />
+            {/* Same honesty fix as the bid form: `quoteTotal(rf)` — which is
+                what `requestRequote` sends and what the live preview below
+                reads — returns the breakdown sum whenever a line is filled,
+                so the typed total stops meaning anything at that moment. */}
+            {hasBreakdown(rf)
+              ? <ItemisedTotalNote v={rf} />
+              : <input type="number" min="0" value={rf.amount} placeholder="New total price $" onChange={e => setRf({ amount: e.target.value })} style={ffInp} />}
             <QuoteBreakdown v={rf} on={setRf} calloutHint={contractor?.min_callout ?? null} price={priceFor(job.request?.service_needed)} />
 
             {/* LIVE PREVIEW of exactly what the client will be shown.
@@ -2589,7 +2658,12 @@ export default function ContractorDashboard() {
                           <ScheduleField value={proposeForm.when} onChange={(v) => setProposeForm(f => ({ ...f, when: v }))} />
                           <div>
                             <div style={{ fontSize:".7rem", textTransform:"uppercase" as const, letterSpacing:".1em", color:"rgba(var(--ff-muted), .4)", marginBottom: "var(--ff-s1)" }}>Price ($)</div>
-                            <input type="number" min="0" value={proposeForm.amount} placeholder="e.g. 250" onChange={e => setProposeForm(f => ({ ...f, amount: e.target.value, used_base_price:false }))} style={{ width:"100%", padding:".55rem .7rem", background:"rgba(var(--ff-fg), .06)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".85rem", boxSizing:"border-box" as const }} />
+                            {/* Third and last typed total. `proposeEstimate`
+                                sends `quoteTotal(proposeForm)` (line ~764), so
+                                the breakdown wins here too. */}
+                            {hasBreakdown(proposeForm)
+                              ? <ItemisedTotalNote v={proposeForm} />
+                              : <input type="number" min="0" value={proposeForm.amount} placeholder="e.g. 250" onChange={e => setProposeForm(f => ({ ...f, amount: e.target.value, used_base_price:false }))} style={{ width:"100%", padding:".55rem .7rem", background:"rgba(var(--ff-fg), .06)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".85rem", boxSizing:"border-box" as const }} />}
                           </div>
                           <textarea value={proposeForm.notes} rows={2} placeholder="Notes for the client (optional)" onChange={e => setProposeForm(f => ({ ...f, notes: e.target.value }))} style={{ width:"100%", padding:".55rem .7rem", background:"rgba(var(--ff-fg), .06)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"8px", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".85rem", boxSizing:"border-box" as const, resize:"vertical" as const }} />
                           <QuoteBreakdown v={proposeForm} on={pp => setProposeForm(f => ({ ...f, ...pp }))} calloutHint={contractor?.min_callout ?? null} price={priceFor(job.request?.service_needed)} />
@@ -2766,7 +2840,7 @@ export default function ContractorDashboard() {
           />
         )}
 
-        {activeTab === "available" && <ContractorAvailableTab search={search} availableJobs={availableJobs} contractor={contractor} setActiveTab={setActiveTab} s={s} setSearch={setSearch} priceFor={priceFor} pricing={pricing} bidOpen={bidOpen} setBidOpen={setBidOpen} bid={bid} setBidChat={setBidChat} bidForm={bidForm} setBid={setBid} busyBid={busyBid} placeBid={placeBid} hideJob={hideJob} hiding={hiding} openQuote={openQuote} quoteBusy={quoteBusy} />}
+        {activeTab === "available" && <ContractorAvailableTab search={search} availableJobs={availableJobs} contractor={contractor} setActiveTab={setActiveTab} s={s} setSearch={setSearch} priceFor={priceFor} pricing={pricing} bidOpen={bidOpen} setBidOpen={setBidOpen} bid={bid} setBidChat={setBidChat} bidForm={bidForm} setBid={setBid} busyBid={busyBid} placeBid={placeBid} hideJob={hideJob} hiding={hiding} openQuote={openQuote} quoteBusy={quoteBusy} editBid={editBid} editBidBusy={editBidBusy} />}
 
         {activeTab === "profile" && <ContractorProfileTab contractor={contractor} profile={profile} pulseAnchor={pulseAnchor} setShowProfileCongrats={setShowProfileCongrats} setContractor={setContractor} setOpenToOther={setOpenToOther} pricingForm={pricingForm} setPricingForm={setPricingForm} s={s} busyPricing={busyPricing} savePricing={savePricing} googleUrl={googleUrl} setGoogleUrl={setGoogleUrl} busyPf={busyPf} saveGoogleUrl={saveGoogleUrl} portfolio={portfolio} pfUrl={pfUrl} deletePortfolioItem={deletePortfolioItem} pfForm={pfForm} setPfForm={setPfForm} addPortfolioItem={addPortfolioItem} avail={avail} showCustomAvail={showCustomAvail} setShowCustomAvail={setShowCustomAvail} setAvailDays={setAvailDays} dayIsOn={dayIsOn} toggleDay={toggleDay} setAvailStart={setAvailStart} setAvailEnd={setAvailEnd} />}
 
