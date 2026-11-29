@@ -90,6 +90,23 @@ INVARIANTS = {
         # nobody would report quickly, because it is wanted rarely and urgently
         # -- the worst combination for a silently dropped mount.
         "openCompletionCert(activeJob)",
+        # 2026-11-29: the ONLY surface that can run a milestone job, needled on
+        # all three dashboards because each role owns a different step of the one
+        # flow -- contractor proposes, client approves the plan then funds and
+        # releases each stage, admin oversees.
+        #
+        # Its absence is invisible in the ContractPanel way, reached through a
+        # different door. Stage money deliberately never touches funded_amount,
+        # so a milestone job is NEVER fully_funded and reconcile-payouts' job
+        # sweep filters it out by construction -- the stage sweep is the only
+        # thing that can pay it, and it only ever sees stages this panel created,
+        # funded and marked complete. Drop the mount and a milestone job has no
+        # route to propose, approve, fund, complete or release anything: the RPCs
+        # still exist, the grants still hold, the 15-minute reconcile still runs
+        # and finds nothing, typecheck and the build are clean, and the only
+        # symptom is a big job sitting at 'proposed' forever with the contractor
+        # unpaid and no error on any surface.
+        "<MilestonePanel",
     ],
     # 2026-11-19: the client's only route to a STATEMENT OF ACCOUNT -- a year of
     # spending on one page. MIN_COUNTS carries the count: it renders on BOTH
@@ -111,6 +128,10 @@ INVARIANTS = {
         # 2026-11-16: the terms gate on the bid path. See the ClientDashboard
         # entry above.
         'ensureTermsAccepted("bid")',
+        # 2026-11-29: the pro's half of the milestone flow -- proposing the
+        # stage plan and marking a stage complete. See the ClientDashboard
+        # entry for why the absence is invisible.
+        "<MilestonePanel",
     ],
     "src/pages/AdminDashboard.tsx": [
         "<ContractPanel", "<DashShell",
@@ -148,6 +169,10 @@ INVARIANTS = {
         "const draftLead",
         "<AdminAgentsTab",
         "draftLead={draftLead}",
+        # 2026-11-29: admin oversight of a milestone job -- the only place the
+        # stage plan, its funding state and a frozen (disputed) stage can be
+        # read at all. See the ClientDashboard entry for the failure shape.
+        "<MilestonePanel",
     ],
     "src/pages/admin/AdminAgentsTab.tsx": [
         "draftLead(a)",
