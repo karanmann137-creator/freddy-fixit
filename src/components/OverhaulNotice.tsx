@@ -50,13 +50,17 @@ const HIDE_ON = [
 export default function OverhaulNotice() {
   const [loc] = useLocation();
   const { status, ready } = usePlatformStatus();
-  const [dismissed, setDismissed] = useState(false);
+  // Read in the INITIALISER, not a mount effect. As an effect it rendered
+  // `false` on the first commit and the stored `true` a frame later, so a
+  // notice somebody had already dismissed flashed up on every single page
+  // navigation for the rest of the session — the one thing a dismiss button is
+  // supposed to buy. sessionStorage is synchronous, so there is nothing to wait
+  // for; private mode throws, and an unreadable store means "not dismissed".
+  const [dismissed, setDismissed] = useState(() => {
+    try { return sessionStorage.getItem(DISMISS_KEY) === "1"; } catch { return false; /* private mode */ }
+  });
   const [open, setOpen] = useState(false);
   const closeRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    try { setDismissed(sessionStorage.getItem(DISMISS_KEY) === "1"); } catch { /* private mode */ }
-  }, []);
 
   // Escape closes. Registered only while open so this isn't a permanent global
   // key listener on every page of the site.

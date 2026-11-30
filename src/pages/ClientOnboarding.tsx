@@ -253,76 +253,6 @@ export default function ClientOnboarding() {
   // (hooks rule) — the gate itself lives further down, past the early returns.
   const { status: platform, ready: platformReady } = usePlatformStatus();
 
-  // Pre-select a service if the home page linked here with ?service=…
-  useEffect(() => {
-    const raw = new URLSearchParams(window.location.search).get("service");
-    if (!raw) return;
-    const mapped = HOME_TO_SERVICE[raw] ?? raw;
-    // ADD, never replace. On a fresh visit the list is empty so this is identical
-    // to the old `[mapped]`, but now that a draft can be restored, someone who
-    // picked three services and then tapped a service tile on the home page would
-    // otherwise come back to find the other two silently deleted.
-    if (SERVICES.some(sv => sv.label === mapped)) {
-      setSelectedServices(prev => prev.includes(mapped) ? prev : [...prev, mapped]);
-    }
-  }, []);
-
-  /**
-   * Pre-fill the description if the home page hero linked here with ?desc=…
-   *
-   * The hero box is a real field now, so somebody can arrive having already
-   * written their problem. Asking them to type it a second time is exactly
-   * what makes a box feel decorative, so it lands here and they carry on with
-   * the email and postal code — which live on this same first screen, so the
-   * screen is not skipped; the TYPING is.
-   *
-   * Three rules, each mirroring one that already exists in this file:
-   *
-   * - ADD, never replace, same as ?service= directly above. It writes only
-   *   into an EMPTY description, so a restored draft — somebody who wrote
-   *   three paragraphs, wandered off and came back via the home page — is
-   *   never overwritten by a sentence typed in a hero box.
-   * - Strip the param afterwards with replaceState, the same idiom
-   *   clearDashNavFromUrl uses. A refresh must not re-apply it over an edit
-   *   the client has since made, and their own words should not sit in the
-   *   address bar to be pasted into a screenshot or a support email.
-   * - Capped and trimmed here as well as at the sending end, because a URL
-   *   is user input wherever it came from.
-   *
-   * ⚠️ IT MUST WAIT FOR `mode`, AND THAT IS THE BUG THIS ONCE SHIPPED WITH.
-   * `mode` starts at "loading" and only becomes "signup" or "new" once the
-   * async getUser() resolves, so on the FIRST commit this component renders a
-   * spinner and <NewRequest/> does not exist yet. With `[]` deps this effect
-   * therefore ran a whole commit BEFORE NewRequest mounted: it wrote the
-   * description into a form a signed-in client never sees, and then stripped
-   * ?desc= from the URL, so NewRequest's identical effect found nothing a
-   * moment later. The hero handoff worked logged-out and silently did nothing
-   * for returning clients — the half we most wanted it for — with no error
-   * anywhere to say so.
-   *
-   * Gating on "signup" fixes both halves at once, because the guard stops the
-   * STRIP as well as the prefill, so the param survives untouched into the one
-   * component that is actually going to read it. Exactly one branch consumes
-   * it, and neither branch can consume the other's.
-   *
-   * The child-effects-run-before-parent-effects rule does NOT rescue this and
-   * must not be relied on here: it only holds for children that exist in the
-   * same commit, and this one does not.
-   */
-  useEffect(() => {
-    // Not ours to read — or to strip — until we know this is the signup path.
-    if (mode !== "signup") return;
-    const raw = new URLSearchParams(window.location.search).get("desc");
-    const d = (raw || "").trim().slice(0, 400);
-    if (d) setForm(f => (f.jobDescription.trim() ? f : { ...f, jobDescription: d }));
-    if (raw !== null) {
-      try {
-        const u = new URL(window.location.href);
-        u.searchParams.delete("desc");
-        window.history.replaceState({}, "", u.pathname + u.search + u.hash);
-      } catch { /* a URL we can't rewrite is cosmetic — the prefill already happened */ }
-    }
-  }, [mode]);
   /**
    * A half-finished request, remembered for the length of the browsing session.
    *
@@ -493,7 +423,89 @@ export default function ClientOnboarding() {
     if (mode !== "signup") return;
     trackEvent("onboarding_step_view", { flow: "client", step, step_name: STEP_NAMES[step-1] || String(step) });
   }, [step, mode]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [selectedServices, setSelectedServices] = useState<string[]>(() => dArr(draft, "selectedServices").filter(l => SERVICES.some(sv => sv.label === l)));
+  /**
+   * The services picked so far — seeded from the restored draft AND from a
+   * ?service= handoff off the home page's service tiles.
+   *
+   * ⚠️ The ?service= read used to be a mount effect, and it is an INITIALISER
+   * now for two reasons. The small one is eslint: as an effect it wrote a
+   * setter declared below it (react-hooks/immutability) and then, once moved
+   * down here, tripped set-state-in-effect instead — a URL param available on
+   * the very first render has no business being read a commit late either way.
+   * The real one is that an effect painted the empty list first and the tile's
+   * service a frame later, which on a slow phone is a visible flicker on the
+   * first screen somebody sees.
+   *
+   * ADD, never replace. On a fresh visit the draft list is empty so this is
+   * identical to the old `[mapped]`, but now that a draft can be restored,
+   * someone who picked three services and then tapped a service tile on the
+   * home page would otherwise come back to find the other two silently deleted.
+   */
+  const [selectedServices, setSelectedServices] = useState<string[]>(() => {
+    const picked = dArr(draft, "selectedServices").filter(l => SERVICES.some(sv => sv.label === l));
+    const raw = new URLSearchParams(window.location.search).get("service");
+    const mapped = raw ? (HOME_TO_SERVICE[raw] ?? raw) : null;
+    if (mapped && SERVICES.some(sv => sv.label === mapped) && !picked.includes(mapped)) picked.push(mapped);
+    return picked;
+  });
+
+  /**
+   * Pre-fill the description if the home page hero linked here with ?desc=…
+   *
+   * The hero box is a real field now, so somebody can arrive having already
+   * written their problem. Asking them to type it a second time is exactly
+   * what makes a box feel decorative, so it lands here and they carry on with
+   * the email and postal code — which live on this same first screen, so the
+   * screen is not skipped; the TYPING is.
+   *
+   * Three rules, each mirroring one that already exists in this file:
+   *
+   * - ADD, never replace, same as ?service= directly above. It writes only
+   *   into an EMPTY description, so a restored draft — somebody who wrote
+   *   three paragraphs, wandered off and came back via the home page — is
+   *   never overwritten by a sentence typed in a hero box.
+   * - Strip the param afterwards with replaceState, the same idiom
+   *   clearDashNavFromUrl uses. A refresh must not re-apply it over an edit
+   *   the client has since made, and their own words should not sit in the
+   *   address bar to be pasted into a screenshot or a support email.
+   * - Capped and trimmed here as well as at the sending end, because a URL
+   *   is user input wherever it came from.
+   *
+   * ⚠️ IT MUST WAIT FOR `mode`, AND THAT IS THE BUG THIS ONCE SHIPPED WITH.
+   * `mode` starts at "loading" and only becomes "signup" or "new" once the
+   * async getUser() resolves, so on the FIRST commit this component renders a
+   * spinner and <NewRequest/> does not exist yet. With `[]` deps this effect
+   * therefore ran a whole commit BEFORE NewRequest mounted: it wrote the
+   * description into a form a signed-in client never sees, and then stripped
+   * ?desc= from the URL, so NewRequest's identical effect found nothing a
+   * moment later. The hero handoff worked logged-out and silently did nothing
+   * for returning clients — the half we most wanted it for — with no error
+   * anywhere to say so.
+   *
+   * Gating on "signup" fixes both halves at once, because the guard stops the
+   * STRIP as well as the prefill, so the param survives untouched into the one
+   * component that is actually going to read it. Exactly one branch consumes
+   * it, and neither branch can consume the other's.
+   *
+   * The child-effects-run-before-parent-effects rule does NOT rescue this and
+   * must not be relied on here: it only holds for children that exist in the
+   * same commit, and this one does not.
+   */
+  useEffect(() => {
+    // Not ours to read — or to strip — until we know this is the signup path.
+    if (mode !== "signup") return;
+    const raw = new URLSearchParams(window.location.search).get("desc");
+    const d = (raw || "").trim().slice(0, 400);
+    if (d) setForm(f => (f.jobDescription.trim() ? f : { ...f, jobDescription: d }));
+    if (raw !== null) {
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.delete("desc");
+        window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+      } catch { /* a URL we can't rewrite is cosmetic — the prefill already happened */ }
+    }
+  }, [mode]);
+
   const pricing = useServicePricing();
   /**
    * The platform's starting price for whatever is currently selected. Derived,

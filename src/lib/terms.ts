@@ -161,8 +161,13 @@ export function clearStashedTermsConsent(): void {
  * callback can retry rather than losing evidence to a blip.
  */
 export async function redeemStashedTermsConsent(): Promise<void> {
-  let raw: string | null = null;
-  try { raw = localStorage.getItem(PENDING_KEY); } catch { return; }
+  // Read inside an IIFE rather than a `let` seeded with null: the null was a
+  // dead store (every path overwrites or returns), and eslint's
+  // no-useless-assignment flagged it. A storage failure and an absent stash
+  // are the same outcome here — nothing to redeem — so both land on `null`.
+  const raw = ((): string | null => {
+    try { return localStorage.getItem(PENDING_KEY); } catch { return null; }
+  })();
   if (!raw) return;
   let surface = "signup";
   try {

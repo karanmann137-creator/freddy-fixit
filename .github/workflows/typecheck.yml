@@ -89,10 +89,20 @@ jobs:
       # which are the stale-state and silent-failure classes. Fixing them all at
       # once is a refactor, so this only stops the number going UP. When you fix
       # errors, lower LINT_BASELINE to the new count. Never raise it.
+      #
+      # ⚠️ 92 was WRONG and this step had been failing on it, silently as far as
+      # anyone was concerned, because nothing here is a required check. The real
+      # repo-wide count on 2026-11-29 was 93, and one of the 93 was not app code
+      # at all: a Claude Code helper under `.claude/` carrying an inline
+      # eslint-disable for a rule this config doesn't load. A ratchet that is
+      # red for a reason nobody can act on is a ratchet people route around, so
+      # `.claude` is now ignored by eslint.config.js and the three fixable
+      # findings in `src/` are fixed. Count it with `npx eslint .` over the whole
+      # repo, never `npx eslint src` — they differ, and the gate uses the former.
       - name: Lint ratchet
         if: always()
         env:
-          LINT_BASELINE: "92"
+          LINT_BASELINE: "91"
         run: |
           n=$(npx eslint . -f json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).reduce((a,f)=>a+f.errorCount,0)))')
           echo "eslint errors: $n (baseline $LINT_BASELINE)"

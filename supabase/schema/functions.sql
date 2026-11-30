@@ -17,6 +17,14 @@
 -- with its real pg_proc.proacl, not from the migration file -- a grant block in a
 -- migration is not evidence that it ran. Verified: proacl carries no bare `=X/`,
 -- so PUBLIC is revoked, and has_function_privilege('anon', ...) is true.
+-- HAND-PATCHED 2026-11-29, same method, for price_preview -- which was NOT a new
+-- function and NOT a change. It had been live since before the 2026-11-12 dump and
+-- was missing from this file anyway, found by diffing live pg_proc names against
+-- the names in this file: 261 live, 260 here. Its source is now also recorded at
+-- supabase/migrations/20261129_price_preview_source_of_record.sql. Note the count
+-- line below has always read 245 while the file holds 261 entries -- it is the
+-- generator's count from the original dump and the hand patches never touched it,
+-- so DO NOT trust it; count the `-- name(args)   grants:` lines instead.
 -- Everything else is generator output. Regenerate to normalise.
 
 -- 245 functions in schema public
@@ -6717,6 +6725,81 @@ begin
   end if;
 
   return new;
+end;
+$function$;
+
+-- price_preview(p_job_id uuid, p_new_amount numeric)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.price_preview(p_job_id uuid, p_new_amount numeric DEFAULT NULL::numeric)
+ RETURNS TABLE(old_price numeric, new_price numeric, delta numeric, fee_rate numeric, old_fee numeric, new_fee numeric, old_total numeric, new_total numeric, funded numeric, balance_owed numeric, is_held boolean, waived boolean, new_payout numeric, refund_amount numeric)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_uid    uuid := auth.uid();
+  j        public.jobs%rowtype;
+  v_old    numeric;
+  v_new    numeric;
+  v_rate   numeric;
+  v_waived boolean := false;
+  v_funded numeric;
+  v_ntotal numeric;
+begin
+  if v_uid is null then
+    raise exception 'Sign in to see this price.';
+  end if;
+
+  select * into j from public.jobs where id = p_job_id;
+  if not found
+     or not (coalesce(v_uid = j.client_id, false)
+             or coalesce(v_uid = j.contractor_id, false)
+             or coalesce(public.is_admin(), false)) then
+    raise exception 'Not your job.';
+  end if;
+
+  if p_new_amount is not null then
+    if p_new_amount < 0 or p_new_amount > 1000000 then
+      raise exception 'Enter a price between $0 and $1,000,000.';
+    end if;
+    v_old := coalesce(j.amount, 0);
+    v_new := p_new_amount;
+  elsif j.payment_status = 'held' then
+    v_old := coalesce(j.amount, 0);
+    v_new := coalesce((j.price_change_pending ->> 'amount')::numeric, j.amount, 0);
+  else
+    v_old := coalesce(j.price_hike_from, j.amount, 0);
+    v_new := coalesce(j.amount, 0);
+  end if;
+
+  if j.client_fee is not null and coalesce(j.amount, 0) > 0 then
+    -- Charged: the agreed rate is preserved, rounded as adjust-payment rounds it.
+    v_rate   := round(j.client_fee / j.amount, 2);
+    v_waived := j.client_fee = 0;
+  else
+    -- Not charged yet: get_job_fee's rule, which create-payment-intent charges.
+    v_waived := j.payment_status is distinct from 'released'
+                and coalesce(public.referral_waiver_eligible(j.client_id, j.id), false);
+    v_rate   := case when v_waived then 0::numeric else public.platform_fee_rate() end;
+  end if;
+
+  v_funded := greatest(coalesce(j.funded_amount, 0), 0);
+  v_ntotal := round(v_new + round(v_new * v_rate, 2), 2);
+
+  return query select
+    round(v_old, 2),
+    round(v_new, 2),
+    round(v_new - v_old, 2),
+    v_rate,
+    round(v_old * v_rate, 2),
+    round(v_new * v_rate, 2),
+    round(v_old + round(v_old * v_rate, 2), 2),
+    v_ntotal,
+    v_funded,
+    greatest(round(v_ntotal - v_funded, 2), 0),
+    j.payment_status = 'held',
+    v_waived,
+    round(v_new - round(v_new * public.platform_commission_rate(), 2), 2),
+    greatest(round(v_funded - v_ntotal, 2), 0);
 end;
 $function$;
 
