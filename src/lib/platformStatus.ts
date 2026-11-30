@@ -44,6 +44,25 @@ export type PlatformNotice = {
 export type PlatformStatus = {
   mode: PlatformMode;
   notice: PlatformNotice;
+  /**
+   * The oldest mobile app build the platform still accepts, as "MAJOR.MINOR.PATCH"
+   * — or null for "no floor", which is both the default and every failure mode.
+   *
+   * ⚠️ NULL IS THE SAFE ANSWER AND THERE ARE FOUR WAYS TO REACH IT: the
+   * `min_app_version` row is missing, its value is not a string, the string
+   * does not parse, or the whole `platform_status()` read failed. All four mean
+   * "do not block anybody", because a version floor is the one value here that
+   * can lock a user out of an app they have already installed, with no route
+   * forward on the device itself. Same direction as the fail-open note at the
+   * top of this file, for a sharper reason: a wrong pause banner is a confusing
+   * moment, a wrong update wall is an uninstall.
+   *
+   * The WEBSITE never reads this — a browser is always running the build it was
+   * just served. It lives here rather than in the app because `src/lib/*` is
+   * what syncs to the mobile repo, so there is one implementation of the
+   * comparison rather than one per platform drifting apart.
+   */
+  minAppVersion: string | null;
 };
 
 export const DEFAULT_NOTICE: PlatformNotice = {
@@ -71,7 +90,7 @@ export const DEFAULT_NOTICE: PlatformNotice = {
   ].join("\n"),
 };
 
-export const OPEN_STATUS: PlatformStatus = { mode: "open", notice: DEFAULT_NOTICE };
+export const OPEN_STATUS: PlatformStatus = { mode: "open", notice: DEFAULT_NOTICE, minAppVersion: null };
 
 // One fetch per session, shared by every component that asks. `inflight` means
 // three components mounting at once still make a single request.
@@ -94,7 +113,57 @@ function coerce(raw: any): PlatformStatus {
       // falls back. Without this distinction the panel could never be removed.
       details: typeof n.details === "string" ? n.details : DEFAULT_NOTICE.details,
     },
+    // Anything that isn't a non-empty string is "no floor" — see the field's
+    // docblock. Note this does NOT fall back to a default the way the notice
+    // fields do: there is no sensible default version floor, and inventing one
+    // here would put the floor in two places.
+    minAppVersion: typeof raw?.min_app_version === "string" && raw.min_app_version ? raw.min_app_version : null,
   };
+}
+
+/**
+ * Parse "1.2.3" into comparable numbers, or null if it isn't a version.
+ *
+ * Tolerates a missing patch/minor ("2" -> 2.0.0) and a build suffix
+ * ("1.4.0-beta.2" -> 1.4.0), because those are both shapes a real app.json
+ * produces. Anything else is null, which every caller treats as "no floor".
+ */
+function parseVersion(v: unknown): [number, number, number] | null {
+  if (typeof v !== "string") return null;
+  const parts = v.trim().split(".", 3).map(p => {
+    const m = /^(\d+)/.exec(p.trim());
+    return m ? Number(m[1]) : NaN;
+  });
+  if (parts.length === 0 || !Number.isFinite(parts[0])) return null;
+  const out: [number, number, number] = [parts[0], 0, 0];
+  for (let i = 1; i < 3; i++) {
+    if (i >= parts.length) continue; // "2" and "2.1" are fine; the rest stay 0
+    if (!Number.isFinite(parts[i])) return null; // "1.x.0" is a typo, not a version
+    out[i] = parts[i];
+  }
+  return out;
+}
+
+/**
+ * Is this app build older than the floor the platform is advertising?
+ *
+ * TRUE means "show the update wall". It is deliberately hard to reach: a null,
+ * absent, or unparseable floor OR an unparseable current version all return
+ * FALSE. The only way to get a true is two versions that both parse, with the
+ * current one genuinely lower.
+ *
+ * ONE implementation, called by the app's gate and by any test that asks the
+ * same question, so the wall and the copy explaining it cannot disagree. The
+ * website does not call it — see `minAppVersion`.
+ */
+export function appUpdateRequired(status: PlatformStatus, currentVersion: string | null | undefined): boolean {
+  const floor = parseVersion(status.minAppVersion);
+  const now = parseVersion(currentVersion);
+  if (!floor || !now) return false;
+  for (let i = 0; i < 3; i++) {
+    if (now[i] !== floor[i]) return now[i] < floor[i];
+  }
+  return false; // equal — on the floor is allowed, not blocked
 }
 
 export async function getPlatformStatus(force = false): Promise<PlatformStatus> {

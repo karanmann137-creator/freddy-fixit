@@ -25,6 +25,11 @@
 -- line below has always read 245 while the file holds 261 entries -- it is the
 -- generator's count from the original dump and the hand patches never touched it,
 -- so DO NOT trust it; count the `-- name(args)   grants:` lines instead.
+-- HAND-PATCHED 2026-11-29 again, for platform_status, which gained a third jsonb
+-- key (min_app_version). Edited IN PLACE rather than re-inserted: it was applied
+-- with `create or replace`, so the signature and the proacl on the header line
+-- above it are both unchanged and still accurate. Source:
+-- supabase/migrations/20261129_platform_status_min_app_version.sql.
 -- Everything else is generator output. Regenerate to normalise.
 
 -- 245 functions in schema public
@@ -6658,7 +6663,12 @@ CREATE OR REPLACE FUNCTION public.platform_status()
 AS $function$
   select jsonb_build_object(
     'mode',   public.platform_mode(),
-    'notice', coalesce((select value from public.platform_settings where key = 'pause_notice'), '{}'::jsonb));
+    'notice', coalesce((select value from public.platform_settings where key = 'pause_notice'), '{}'::jsonb),
+    -- No coalesce to a default here, and that is the fail-open half of the
+    -- contract: a MISSING row yields SQL NULL -> JSON null, and the reader
+    -- treats null, absent and unparseable identically as "no floor". A default
+    -- baked in here would be a second place for the floor to live.
+    'min_app_version', (select value from public.platform_settings where key = 'min_app_version'));
 $function$;
 
 -- platform_trust_stats()   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}

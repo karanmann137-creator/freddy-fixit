@@ -3741,6 +3741,25 @@ export type Database = {
       }
       platform_mode: { Args: never; Returns: string }
       platform_status: { Args: never; Returns: Json }
+      price_preview: {
+        Args: { p_job_id: string; p_new_amount?: number }
+        Returns: {
+          balance_owed: number
+          delta: number
+          fee_rate: number
+          funded: number
+          is_held: boolean
+          new_fee: number
+          new_payout: number
+          new_price: number
+          new_total: number
+          old_fee: number
+          old_price: number
+          old_total: number
+          refund_amount: number
+          waived: boolean
+        }[]
+      }
       propose_job_schedule: {
         Args: {
           p_amount: number | null
