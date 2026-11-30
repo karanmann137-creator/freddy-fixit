@@ -206,7 +206,19 @@ INVARIANTS = {
     # asking anybody to accept the terms. The only symptom is an evidentiary
     # record that quietly stops filling, discovered whenever someone next asks
     # "prove this person agreed, and to which version". Textbook membership.
-    "src/App.tsx": ["<ChatWidget", "<GoogleReviewModal", "<FinishSignupBanner", "<ScrollToTop", "<TermsSheet"],
+    # 2026-11-29: `/app/return/:kind` is the route Stripe sends a MOBILE-APP
+    # client back to after a checkout, and a contractor after payout setup
+    # (supabase/functions/_shared/returnTo.ts builds the URL from a "web"|"app"
+    # enum). Textbook membership, and the one case where the absence is not
+    # merely invisible but ACTIVELY DISGUISED: the catch-all two screens below is
+    # `<Redirect to="/" />`, so a missing route does not 404 -- it serves the
+    # marketing homepage, 200 OK, to somebody who has just been charged. No
+    # error, no blank page, nothing in any log, and the client's only evidence
+    # that their money went somewhere is a front page asking them to get a quote.
+    # That is the /client incident verbatim, and it was found by a client
+    # complaining. The needle is the path rather than the component name because
+    # the path is what Stripe was handed and cannot be changed after the fact.
+    "src/App.tsx": ["<ChatWidget", "<GoogleReviewModal", "<FinishSignupBanner", "<ScrollToTop", "<TermsSheet", '"/app/return/:kind"'],
     # 2026-11-16: the terms gate on the signing path, needled twice because it
     # guards two sibling functions -- contractorSign and clientSign -- and an
     # asymmetric guard between siblings is the bug shape that bit AuthCallback's

@@ -12,8 +12,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
+// Redirect targets from an ENUM off the body — never a URL. ../_shared/returnTo.ts.
+import { returnTo, payUrls } from "../_shared/returnTo.ts";
 
-const SITE = "https://freddyfixit.ca";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -36,7 +37,9 @@ Deno.serve(async (req) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return json({ error: "Not signed in" }, 401);
 
-    const { job_id } = await req.json();
+    // Parsed ONCE: `job_id` and the `return` enum both come off this body.
+    const body = await req.json();
+    const { job_id } = body;
     if (!job_id) return json({ error: "Missing job_id" }, 400);
 
     const { data: job } = await admin.from("jobs")
@@ -83,8 +86,8 @@ Deno.serve(async (req) => {
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       // /client is not a route — it used to redirect to the marketing homepage.
-      success_url: `${SITE}/client-dashboard?payment=success&job=${job.id}`,
-      cancel_url: `${SITE}/client-dashboard?payment=cancelled&job=${job.id}`,
+      // Both targets payUrls can return are real routes.
+      ...payUrls(returnTo(body), { job: job.id }),
       expires_at: Math.floor(Date.now() / 1000) + 2 * 60 * 60,
       customer_email: receiptEmail,
       line_items: [{

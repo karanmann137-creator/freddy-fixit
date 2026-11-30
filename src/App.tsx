@@ -12,6 +12,12 @@ import Home from "@/pages/Home";
 import Login from "@/pages/Login";
 import UpdatePassword from "@/pages/UpdatePassword";
 import AuthCallback from "@/pages/AuthCallback";
+// Eager, and it is three return branches of DeadEnd so it costs almost nothing.
+// It is the page a client lands on after paying from the mobile app when the app
+// did not intercept the universal link, and a lazy chunk that fails to download
+// on a phone's flaky connection would put them in ErrorBoundary instead — one
+// more screen between a payment and its confirmation than this route can afford.
+import AppReturn from "@/pages/AppReturn";
 import TopNav from "@/components/TopNav";
 // Eager on purpose: it wraps <Suspense>, so it must exist before any lazy
 // chunk resolves — and a boundary that arrives late is no boundary at all.
@@ -379,6 +385,15 @@ export default function App() {
       <Route path="/login" component={Login} />
       <Route path="/update-password" component={UpdatePassword} />
       <Route path="/auth/callback" component={AuthCallback} />
+      {/* Stripe's return target for a checkout or payout setup STARTED IN THE
+          MOBILE APP (supabase/functions/_shared/returnTo.ts builds the URL from
+          a "web" | "app" enum). The app claims this path as a universal link and
+          normally handles it itself — this route is what the desktop browser and
+          the app-less phone get instead. Without it the catch-all below redirects
+          a client who has just paid to the marketing homepage, which is the
+          documented /client incident verbatim. PUBLIC on purpose: a login wall
+          here would hide the one page that explains what just happened. */}
+      <Route path="/app/return/:kind" component={AppReturn} />
       <Route path="/client-onboarding" component={ClientOnboarding} />
       <Route path="/get-a-quote" component={GetQuote} />
       {/* Pick-your-pro straight from the estimate email. The token in the URL is

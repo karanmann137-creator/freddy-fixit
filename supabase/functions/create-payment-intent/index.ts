@@ -60,8 +60,11 @@ import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
 // A fee computed in float dollars lands a cent away from what the client was
 // shown and from what Postgres would say. See ../_shared/money.ts.
 import { feeOn, totalWith, shareOf, payoutAfter } from "../_shared/money.ts";
+// Where Stripe sends the client back to. An ENUM off the body — "web" | "app" —
+// never a URL. See ../_shared/returnTo.ts for why that distinction is the whole
+// security property, and for why the URLs it builds are real routes.
+import { returnTo, payUrls } from "../_shared/returnTo.ts";
 
-const SITE = "https://freddyfixit.ca";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -87,7 +90,10 @@ Deno.serve(async (req) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return json({ error: "Not signed in" }, 401);
 
-    const { job_id } = await req.json();
+    // Parsed ONCE: `job_id` and the `return` enum both come off this body, and
+    // req.json() can only be read once.
+    const body = await req.json();
+    const { job_id } = body;
     if (!job_id) return json({ error: "Missing job_id" }, 400);
 
     const { data: job } = await admin.from("jobs")
@@ -250,9 +256,9 @@ Deno.serve(async (req) => {
       // These used to point at /client, which is not a route on this site — the
       // catch-all redirected it to the marketing homepage, so every client who
       // paid landed on the front page with no confirmation and no reason to
-      // believe the payment had worked.
-      success_url: `${SITE}/client-dashboard?payment=success&job=${job.id}`,
-      cancel_url: `${SITE}/client-dashboard?payment=cancelled&job=${job.id}`,
+      // believe the payment had worked. Both targets payUrls can return are
+      // real routes: /client-dashboard, and /app/return/payment (AppReturn.tsx).
+      ...payUrls(returnTo(body), { job: job.id }),
       // Bound the life of the session. A job sits in 'processing' while a
       // checkout is open, and the deletion guards (job_money_block) refuse to
       // destroy it for 3h from checkout_started_at — so the session must not

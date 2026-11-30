@@ -3,8 +3,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
+// Redirect targets from an ENUM off the body — never a URL. ../_shared/returnTo.ts.
+import { returnTo, connectUrls } from "../_shared/returnTo.ts";
 
-const SITE = "https://freddyfixit.ca";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -26,6 +27,14 @@ Deno.serve(async (req) => {
 
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return json({ error: "Not signed in" }, 401);
+
+    // ⚠️ THE .catch IS LOAD-BEARING. This function took no body at all until the
+    // mobile app needed a different return target, and the website still calls it
+    // with none — `functions.invoke(name)` sends no payload, so req.json() throws
+    // on an empty request. Without the catch, adding an optional field here would
+    // have broken payout onboarding for every contractor on the site, which is
+    // the fifth reason in contract_ready() and so would have made jobs unpayable.
+    const body = await req.json().catch(() => ({}));
 
     const { data: contractor } = await admin
       .from("contractors").select("id, stripe_account_id, company_name").eq("id", user.id).maybeSingle();
@@ -59,8 +68,10 @@ Deno.serve(async (req) => {
 
     const link = await stripe.accountLinks.create({
       account: acctId,
-      refresh_url: `${SITE}/contractor-dashboard?stripe=refresh`,
-      return_url: `${SITE}/contractor-dashboard?stripe=connected`,
+      // Both targets connectUrls can return are real routes: /contractor-dashboard,
+      // and /app/return/connect (AppReturn.tsx). Neither is proof of anything —
+      // contractors.stripe_payouts_enabled is what says payouts are on.
+      ...connectUrls(returnTo(body)),
       type: "account_onboarding",
     });
     return json({ url: link.url });
