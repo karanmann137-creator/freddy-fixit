@@ -50,6 +50,7 @@ import { openDocument, money, docDate, type DocLine } from "@/lib/printDoc";
 import { jobPhotoThumbs } from "@/lib/docPhotos";
 import { jobFullyFunded, jobRefunded, jobBalanceDue } from "@/lib/jobFunding";
 import { estimateJobTotal, estimateJobBalance, jobFunded, autopayNoteParts } from "@/lib/jobRules";
+import { shareOf } from "@/lib/money";
 import { priceChangeMath, pcMoney, pcRateLabel } from "@/lib/priceChange";
 import { getDismissals, dismiss as dismissKey } from "@/lib/dismissals";
 import { searchTokens, matchesSearch } from "@/lib/dashSearch";
@@ -1467,6 +1468,10 @@ export default function ClientDashboard() {
     if (!ok) notify("Please allow pop-ups to open your statement.");
   };
 
+  // Only ever used on a SUBTRACTION of two amounts that are already whole cents,
+  // to clear float noise. Every multiplication by a rate goes through
+  // src/lib/money.ts, which multiplies integer cents so this page, Postgres and
+  // Stripe land on the same side of a half-cent.
   const r2 = (n: number) => Math.round(n * 100) / 100;
   // jobTotal / jobFunded / jobBalance moved to src/lib/jobRules.ts (shared with
   // the mobile app). The two that read this page's fee state stay as one-line
@@ -1493,13 +1498,13 @@ export default function ClientDashboard() {
     const total = jobTotal(j);
     const amt = Number(j?.amount ?? 0);
     const fee = r2(total - amt);
-    return Math.min(r2(r2(amt * jobDepositRate(j)) + fee), total);
+    return Math.min(r2(shareOf(amt, jobDepositRate(j)) + fee), total);
   }
   function jobBalance(j: any) { return estimateJobBalance(j, feeRate, waivedForJob); }
   // `jobFullyFunded` is imported from src/lib/jobFunding — it used to be defined
   // here, falling back to `jobBalance(j) <= 0.005` whenever `fully_funded` was
-  // absent. That fallback leaned on `jobTotal()`, which SYNTHESISES a total from
-  // `amount * (1 + feeRate)` when the job has not been charged, so an uncharged
+  // absent. That fallback leaned on `jobTotal()`, which SYNTHESISES a total as
+  // `amount + feeOn(amount, feeRate)` when the job has not been charged, so an uncharged
   // job with no payments read as fully funded. The shared predicate mirrors the
   // generated column instead and answers FALSE when it cannot tell.
   //

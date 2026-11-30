@@ -22,6 +22,10 @@ import { scanImage, shouldBlock, rejectMessage } from "@/lib/imageSafety";
 import ConfirmDialog, { type ConfirmState } from "@/components/ConfirmDialog";
 import { beforeRequired } from "@/components/JobPhotos";
 import { sendContractCopy, CONTRACT_COPY_FAILED } from "@/lib/contractCopy";
+// The stage fee preview sits directly above the "Fund this stage" button, so it
+// must land on the same cent `create-milestone-payment` charges — hence the shared
+// integer-cent arithmetic rather than a bare `amount * feeRate`. See src/lib/money.ts.
+import { feeOn, totalWith } from "@/lib/money";
 
 type Role = "contractor" | "client" | "admin";
 type Milestone = {
@@ -409,7 +413,7 @@ export default function MilestonePanel({ job, role, onUpdated, contractBlocked =
                 <>
                   {m.status === "pending" && isNextToFund && (
                     <div style={{ marginTop: ".5rem" }}>
-                      <div style={{ fontSize: ".78rem", color: "rgba(var(--ff-muted), .75)", marginBottom: ".4rem" }}>Pay {money(m.amount)} + {Math.round(feeRate * 1000) / 10}% service fee ({money(m.amount * feeRate)}) = <strong>{money(m.amount * (1 + feeRate))}</strong>. Held safely until you approve this stage.</div>
+                      <div style={{ fontSize: ".78rem", color: "rgba(var(--ff-muted), .75)", marginBottom: ".4rem" }}>Pay {money(m.amount)} + {Math.round(feeRate * 1000) / 10}% service fee ({money(feeOn(m.amount, feeRate))}) = <strong>{money(totalWith(m.amount, feeRate))}</strong>. Held safely until you approve this stage.</div>
                       {contractBlocked && (
                         <div style={{ display: "flex", alignItems: "center", gap: ".35rem", fontSize: ".76rem", color: "#f59e0b", marginBottom: ".4rem" }}><Ic name="alert-triangle" size={14} />Please sign the service agreement above before funding this stage.</div>
                       )}

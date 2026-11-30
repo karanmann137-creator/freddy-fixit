@@ -21,12 +21,24 @@
 // which is the exact thing `jobs.deposit_rate` is stamped to prevent on the other
 // half of the split. A waived fee is rate 0 and must stay 0 through a change.
 //
+// THE ARITHMETIC IS NOT LOCAL. Every cent multiplication here now goes through
+// `src/lib/money.ts`, which multiplies integer cents instead of dollars so this
+// module, Postgres and Stripe cannot disagree about a half-cent. Two bugs were
+// fixed by that move: the fee was computed as `round(price * rate, 2)` in floats,
+// and the recovered rate was the RAW quotient where both servers round it to 2dp.
+//
 // MONEY GUARDS: this module touches NONE of the four payout guards. It is pure
 // arithmetic for display — no reads, no writes, no network. `balanceOwed` is a
 // browser-side estimate of what `create-balance-payment` will ask for; it is
 // deliberately allowed to be no lower than the server's figure (see
 // `src/lib/jobFunding.ts` on browser predicates being stricter, never looser),
 // which is why it floors at 0 rather than ever reporting a negative balance.
+
+// Cent arithmetic comes from ONE place — see src/lib/money.ts for why multiplying
+// dollars is the bug this module used to carry. `r2` survives only for the two
+// subtractions below, where both operands are already whole cents and the rounding
+// is only clearing float noise, never deciding a half-cent.
+import { feeOn, totalWith, agreedRate } from "./money";
 
 const r2 = (n: number) => Math.round(Number(n) * 100) / 100;
 
@@ -94,16 +106,23 @@ export function priceChangeMath(job: any, fallbackRate: number, feeWaived = fals
 
   // The agreed rate, in order of trustworthiness: a waiver beats everything, then
   // the rate the client was actually charged, then the live platform rate.
+  //
+  // ⚠️ `agreedRate` ROUNDS the recovered quotient to 2dp, because `adjust-payment`
+  // (which applies the change) and `price_preview` (which previews it server-side)
+  // both derive it as `round(client_fee / amount, 2)`. This module used the raw
+  // quotient and was the only one of the three that didn't: on a $450.50 job
+  // charged a $13.52 fee the quotient is 0.03001110, so a new price of $500
+  // previewed $15.01 here against the $15.00 the server would charge.
   const rate = feeWaived
     ? 0
     : (job.client_fee != null && Number(job.amount) > 0
-        ? Number(job.client_fee) / Number(job.amount)
+        ? agreedRate(job.client_fee, job.amount, fallbackRate)
         : fallbackRate);
 
-  const oldFee = r2(oldPrice * rate);
-  const newFee = r2(newPrice * rate);
-  const oldTotal = r2(oldPrice + oldFee);
-  const newTotal = r2(newPrice + newFee);
+  const oldFee = feeOn(oldPrice, rate);
+  const newFee = feeOn(newPrice, rate);
+  const oldTotal = totalWith(oldPrice, rate);
+  const newTotal = totalWith(newPrice, rate);
   const funded = Math.max(Number(job.funded_amount) || 0, 0);
   const delta = r2(newPrice - oldPrice);
 

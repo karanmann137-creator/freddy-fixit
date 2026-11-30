@@ -20,7 +20,12 @@
 //   here can move funded_amount or authorise a transfer.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Round to cents the same way every other money path in the app does. */
+// Cent arithmetic comes from ONE place — see src/lib/money.ts. `r2` survives only
+// for the subtraction in `estimateJobBalance`, where both operands are already
+// whole cents and the rounding only clears float noise.
+import { totalWith } from "./money";
+
+/** Clear float noise from a subtraction of two amounts that are already cents. */
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 // ── Today, in Calgary (found porting the request form to the app) ───────────
@@ -129,19 +134,28 @@ export const canWithdraw = (j: any): boolean =>
 // NOT the same question as src/lib/jobFunding, and deliberately not folded into
 // it. `jobBalanceDue` answers "what is outstanding on a CHARGED job" and reads 0
 // when `total_charged` is null. These answer the client's pre-checkout question
-// too: before a job is charged they SYNTHESISE the total from
-// `amount * (1 + feeRate)` (0 when a referral waives the fee on this job). In
+// too: before a job is charged they SYNTHESISE the total as
+// `amount + feeOn(amount, feeRate)` (0 when a referral waives the fee on this job). In
 // ClientDashboard they were closures over the page's `feeRate` and
 // `waivedForJob` state; here those two are parameters, and the page keeps
 // `jobTotal(j)` / `jobBalance(j)` as one-line wrappers that pass them in. The
-// arithmetic is unchanged.
+// arithmetic was unchanged by that move; it changed later, when the fee
+// multiplication moved to `src/lib/money.ts` — see `estimateJobTotal` below.
 
-/** The charged total when there is one, else the estimate at `feeRate`. */
+/**
+ * The charged total when there is one, else the estimate at `feeRate`.
+ *
+ * The estimate is `amount + feeOn(amount, rate)` via `totalWith`, NOT
+ * `amount * (1 + rate)`. The two are equal in exact decimal arithmetic, but the
+ * float form floored the fee by a cent on 359 of the 200,000 prices between $0.01
+ * and $2,000.00 at 3% — and the sum is the only form guaranteed to equal the two
+ * lines the client reads above it ("breakdown sum wins", owner's decision).
+ */
 export function estimateJobTotal(j: any, feeRate: number, waivedForJob: string | null) {
   if (j?.total_charged != null) return Number(j.total_charged);
   const amt = Number(j?.amount ?? 0);
   const rate = (j?.id && waivedForJob === j.id) ? 0 : feeRate;
-  return r2(amt * (1 + rate));
+  return totalWith(amt, rate);
 }
 
 /** What has been collected on this job so far, never negative. */
