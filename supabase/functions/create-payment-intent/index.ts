@@ -18,9 +18,48 @@
 // NOTE: Clients pay a standard 3% service fee, EXCEPT a referred client's very
 // first job, where the 3% is waived (referral reward). Eligibility is checked
 // read-only here; stripe-webhook consumes the reward only on a successful charge.
+//
+// v19 (2026-09-01) — the Pay button is now IDEMPOTENT. v18 minted a fresh
+// Checkout Session on every press and stored nothing, so an abandoned session
+// stayed payable for its full 2h life alongside its replacement and a client
+// who reopened the old tab could pay the deposit twice. stripe-webhook captures
+// a duplicate into funded_amount and alerts the owner to refund it, but that is
+// a remedy, not a fix. See the settle-prior-session block below.
+//
+// -- 2026-11-29 ---------------------------------------------------------------
+// THIS REPO COPY WAS STALE AND HAS BEEN REWRITTEN FROM THE DEPLOYED v25. The
+// committed file predated v19 entirely — no `stripe_session_id`, no `reused`,
+// no settle-prior-session block — so editing it in place and shipping would
+// have silently reverted the idempotency protection described above, and the
+// duplicate-deposit charge it exists to prevent would have come straight back.
+// CLAUDE.md is right that the deployed function is the truth; the marker grep
+// that proved it was `prior.status === "complete"`, which the repo copy had 0 of.
+//
+// THE FEE IS NOW COMPUTED IN INTEGER CENTS. `r2(amount * feeRate)` multiplied
+// DOLLARS as IEEE-754: `450.50 * 0.03` is 13.514999999999999, so `Math.round`
+// floored a fee that Postgres's exact-decimal `round(450.50 * 0.03, 2)` takes up
+// to $13.52. This is the function that actually charges the card, so it was the
+// one of four quoting surfaces that disagreed with the other three — the client
+// saw $464.02 on the dashboard and was charged $464.01. The arithmetic lives in
+// ONE place now (../_shared/money.ts), shared by all four charging functions.
+//
+// MONEY: touches NONE of the four payout guards. confirm_job_completion(),
+// auto_confirm_stale_jobs(), release-payment's !fully_funded 409 and
+// reconcile-payouts' fully_funded filter are all unmodified. `deposit`,
+// `dueNow` and `balance` keep their exact v25 values at every live rate
+// (0.03 / 0.40 are bit-identical under both forms, proven across 5,000,000
+// amounts), and `jobs.fully_funded` is a generated column with a one-cent
+// tolerance (`funded_amount >= total_charged - 0.01`) whose two inputs are
+// written by this function and its webhook, so moving a fee by a cent cannot
+// unfund a job. What changed is only how many checkout sessions can be open at
+// once — strictly fewer — and which of two roundings the fee lands on.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
+// Cent arithmetic comes from ONE place for every function that charges a card.
+// A fee computed in float dollars lands a cent away from what the client was
+// shown and from what Postgres would say. See ../_shared/money.ts.
+import { feeOn, totalWith, shareOf, payoutAfter } from "../_shared/money.ts";
 
 const SITE = "https://freddyfixit.ca";
 const cors = {
@@ -30,6 +69,9 @@ const cors = {
 };
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
+// `r2` survives for the SUMS below (dueNow, balance), where both operands are
+// already whole cents and the rounding only clears float noise. Every RATE
+// MULTIPLICATION now goes through ../_shared/money.ts instead.
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 Deno.serve(async (req) => {
@@ -49,7 +91,7 @@ Deno.serve(async (req) => {
     if (!job_id) return json({ error: "Missing job_id" }, 400);
 
     const { data: job } = await admin.from("jobs")
-      .select("id, client_id, amount, payment_status").eq("id", job_id).maybeSingle();
+      .select("id, client_id, amount, payment_status, stripe_session_id").eq("id", job_id).maybeSingle();
     if (!job) return json({ error: "Job not found" }, 404);
     if (job.client_id !== user.id) return json({ error: "Not your job" }, 403);
     if (!job.amount || Number(job.amount) <= 0) return json({ error: "Job has no agreed price yet" }, 400);
@@ -93,10 +135,17 @@ Deno.serve(async (req) => {
       if (typeof pr === "number" && pr >= 0 && pr < 0.2) baseRate = Number(pr);
     } catch (_) { /* keep fallback */ }
     const feeRate = waived ? 0 : baseRate;
-    const clientFee = r2(amount * feeRate);
-    const total = r2(amount + clientFee);
-    const platformFee = r2(amount * 0.07);
-    const payout = r2(amount - platformFee);
+    // Integer cents, not float dollars — see the 2026-11-29 note in the header.
+    // `totalWith` is the SUM of the two lines the client reads (quote + fee), not
+    // `amount * (1 + rate)`: breakdown sum wins (owner's decision). The 0.07
+    // lines are bit-identical either way and are converted only so no reader has
+    // to wonder which of two forms in one function is the right one.
+    const clientFee = feeOn(amount, feeRate);
+    const total = totalWith(amount, feeRate);
+    const platformFee = shareOf(amount, 0.07);
+    // SUBTRACTED, never re-rated: only `amount - commission` guarantees that
+    // `payout + platformFee` is exactly `amount`.
+    const payout = payoutAfter(amount, 0.07);
 
     // How much of the job we collect up front. Read from ONE place so the split
     // can never drift from what the dashboard promises; fall back to charging in
@@ -109,10 +158,74 @@ Deno.serve(async (req) => {
     // The service fee is charged once, in full, with the deposit — splitting it
     // proportionally would break the fee/amount ratio that adjust-payment and
     // stripe-webhook reconstruct, and the health check that verifies it.
-    const deposit = depositRate >= 1 ? amount : r2(amount * depositRate);
+    //
+    // The `>= 1` short-circuit is kept deliberately rather than folded into
+    // `shareOf`: at rate 1 the share IS the amount, but spelling it out is what
+    // documents that a failed deposit-rate read charges in FULL rather than
+    // under-collecting.
+    const deposit = depositRate >= 1 ? amount : shareOf(amount, depositRate);
     const dueNow = r2(deposit + clientFee);
     const balance = r2(total - dueNow);
     const isSplit = balance > 0;
+
+    // The figures the dashboard renders. Built once so the reuse branch below
+    // and the new-session branch can never disagree about what is being charged.
+    const quoted = {
+      amount: dueNow,          // what the client is charged right now
+      due_now: dueNow,
+      balance_due: balance,
+      deposit: deposit,
+      deposit_rate: depositRate,
+      total: total,
+      client_fee: clientFee,
+      quote: amount,
+      fee_waived: waived,
+    };
+
+    // ---- Settle any prior checkout on this job BEFORE opening another one.
+    //
+    // Three outcomes, and the reuse branch is the important one: if the prior
+    // session is still open for the SAME amount, hand back the same URL rather
+    // than minting a replacement. That is what makes the Pay button idempotent
+    // — there is never a second live session to be paid at all, so there is no
+    // duplicate to capture and refund afterwards.
+    if (job.stripe_session_id) {
+      try {
+        const prior = await stripe.checkout.sessions.retrieve(job.stripe_session_id);
+        if (prior.status === "complete") {
+          // The client already paid and the webhook simply hasn't landed yet —
+          // payment_status is still 'processing', so the 409s above did not
+          // catch it. Opening another session here would charge them twice for
+          // the same deposit.
+          return json({
+            error: "This payment has already gone through. Please refresh the page — it can take a few seconds to appear.",
+          }, 409);
+        }
+        if (prior.status === "open") {
+          if (prior.url && prior.amount_total === Math.round(dueNow * 100)) {
+            // Same job, same price, session still live: send them back to it.
+            // checkout_started_at is deliberately NOT refreshed — the session's
+            // 2h expiry was fixed when it was created, and extending the
+            // deletion block past the session's own life would strand the job.
+            await admin.from("jobs").update({ payment_status: "processing" }).eq("id", job.id);
+            return json({ url: prior.url, ...quoted, reused: true });
+          }
+          // The amount has moved since that session opened (a price change, or
+          // a referral waiver consumed elsewhere). Kill it before opening a new
+          // one, or two sessions for two DIFFERENT amounts are both payable.
+          await stripe.checkout.sessions.expire(job.stripe_session_id);
+        }
+        // status === "expired": already dead, nothing to settle.
+      } catch (e) {
+        // Fail OPEN, deliberately. The alternative is a client who cannot pay
+        // for up to two hours because we could not reach Stripe to tidy up —
+        // and the pay button is deliberately never disabled during 'processing'
+        // for exactly that reason. A duplicate charge is captured by
+        // stripe-webhook into funded_amount, alerts the owner, and is
+        // refundable; a payment we refused to take is not recoverable at all.
+        console.error("create-payment-intent: could not settle prior session", job.stripe_session_id, String(e));
+      }
+    }
 
     const { data: profile } = await admin.from("profiles").select("email").eq("id", user.id).maybeSingle();
     const receiptEmail = profile?.email ?? user.email ?? undefined;
@@ -188,6 +301,9 @@ Deno.serve(async (req) => {
       client_fee: clientFee, platform_fee: platformFee, total_charged: total,
       contractor_payout: payout, payment_status: "processing",
       deposit_rate: depositRate,
+      // The pointer that makes the next press of Pay idempotent instead of
+      // opening a second payable session alongside this one.
+      stripe_session_id: session.id,
       // Stamps when this checkout opened. job_money_block() reads it to decide
       // whether the job is mid-payment and must not be destroyed; without it
       // the guard would have to block 'processing' forever and an abandoned
@@ -195,18 +311,7 @@ Deno.serve(async (req) => {
       checkout_started_at: new Date().toISOString(),
     }).eq("id", job.id);
 
-    return json({
-      url: session.url,
-      amount: dueNow,          // what the client is charged right now
-      due_now: dueNow,
-      balance_due: balance,
-      deposit: deposit,
-      deposit_rate: depositRate,
-      total: total,
-      client_fee: clientFee,
-      quote: amount,
-      fee_waived: waived,
-    });
+    return json({ url: session.url, ...quoted });
   } catch (err) {
     console.error("create-payment-intent:", String(err));
     return json({ error: String(err) }, 500);

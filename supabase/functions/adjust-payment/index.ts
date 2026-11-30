@@ -63,6 +63,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
+// Cent arithmetic comes from ONE place for every function that charges a card.
+// A fee recomputed in float dollars lands a cent away from what `price_preview`
+// previewed and what Postgres would say. See ../_shared/money.ts.
+import { feeOn, totalWith, shareOf, payoutAfter, agreedRate } from "../_shared/money.ts";
 
 const SITE = "https://freddyfixit.ca";
 const cors = {
@@ -72,6 +76,10 @@ const cors = {
 };
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
+// `r2` survives for the SUBTRACTIONS and SUMS below (toCollect, toRefund,
+// refunded, funded_amount, refunded_total, balanceDue), where both operands are
+// already whole cents and the rounding only clears float noise. Every RATE
+// MULTIPLICATION now goes through ../_shared/money.ts instead.
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 Deno.serve(async (req) => {
@@ -107,11 +115,18 @@ Deno.serve(async (req) => {
 
     const oldAmount = Number(job.amount) || 0;
     // Preserve whatever fee rate was applied on the original charge (0 if waived).
-    const origRate = oldAmount > 0 ? r2((Number(job.client_fee) || 0) / oldAmount) : 0.03;
-    const newClientFee = r2(newAmount * origRate);
-    const newTotal = r2(newAmount + newClientFee);
-    const newPlatformFee = r2(newAmount * 0.07);
-    const newPayout = r2(newAmount - newPlatformFee);
+    // `agreedRate` is the same arithmetic this line always did —
+    // `round(client_fee / amount, 2)` — named, and shared with `price_preview`
+    // and the browser's `priceChangeMath` so the preview and the charge agree.
+    const origRate = agreedRate(job.client_fee, oldAmount, 0.03);
+    // Integer cents, not float dollars: `450.50 * 0.03` is 13.514999999999999 in
+    // IEEE-754, so the old form floored a fee Postgres rounds UP. The 0.07 lines
+    // are bit-identical either way (proven across 5,000,000 amounts) and are
+    // converted only so no reader has to wonder which of two forms is right.
+    const newClientFee = feeOn(newAmount, origRate);
+    const newTotal = totalWith(newAmount, origRate);
+    const newPlatformFee = shareOf(newAmount, 0.07);
+    const newPayout = payoutAfter(newAmount, 0.07);
 
     // Everything below is measured against what we HOLD, not against the old
     // price — see the header. On a fully-funded job funded == old total, so this

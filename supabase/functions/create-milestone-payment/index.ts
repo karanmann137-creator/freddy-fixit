@@ -11,6 +11,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
+// Cent arithmetic comes from ONE place for every function that charges a card.
+// A stage fee computed in float dollars lands a cent away from what the client
+// was shown and from what Postgres would say. See ../_shared/money.ts.
+import { feeOn, totalWith, shareOf, payoutAfter } from "../_shared/money.ts";
 
 const SITE = "https://freddyfixit.ca";
 const cors = {
@@ -20,7 +24,6 @@ const cors = {
 };
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
-const r2 = (n: number) => Math.round(n * 100) / 100;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -100,10 +103,13 @@ Deno.serve(async (req) => {
       if (typeof pr === "number" && pr >= 0 && pr < 0.2) baseRate = Number(pr);
     } catch (_) { /* keep fallback */ }
     const feeRate = waived ? 0 : baseRate;
-    const clientFee = r2(amount * feeRate);
-    const total = r2(amount + clientFee);
-    const platformFee = r2(amount * 0.07);
-    const payout = r2(amount - platformFee);
+    // Integer cents, not float dollars. The 0.07 lines are bit-identical either
+    // way (proven across 5,000,000 amounts) and are converted only so no reader
+    // has to wonder which of two forms in one function is the right one.
+    const clientFee = feeOn(amount, feeRate);
+    const total = totalWith(amount, feeRate);
+    const platformFee = shareOf(amount, 0.07);
+    const payout = payoutAfter(amount, 0.07);
 
     const { data: profile } = await admin.from("profiles").select("email").eq("id", user.id).maybeSingle();
     const receiptEmail = profile?.email ?? user.email ?? undefined;

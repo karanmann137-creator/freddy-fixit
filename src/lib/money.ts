@@ -36,11 +36,16 @@
 // (`funded_amount >= total_charged - 0.01`), and both of its inputs are written
 // by the same edge function, so moving a fee by a cent cannot unfund a job.
 //
-// THE EDGE FUNCTIONS CANNOT IMPORT THIS. They are Deno, deployed separately, and
-// each carries its own `r2`. The fee line in `create-payment-intent`,
-// `create-milestone-payment`, `adjust-payment` and `stripe-webhook` is therefore
-// a deliberate duplicate of `shareOfCents` — the same arrangement as
-// `photo_rules_start()` living in three places. CHANGE ONE, CHANGE ALL.
+// THE EDGE FUNCTIONS CANNOT IMPORT THIS. They are Deno and deploy separately, so
+// the charge path needs its own module: `supabase/functions/_shared/money.ts`,
+// which is a deliberate mirror of this file — the same arrangement as
+// `photo_rules_start()` living in three places. ⚠️ CHANGE ONE, CHANGE BOTH.
+// There are exactly TWO copies and there must never be a third: the four
+// functions that charge a card (`create-payment-intent`,
+// `create-milestone-payment`, `adjust-payment`, `stripe-webhook`) each used to
+// carry their own `r2`, and by the time anyone compared them they had drifted —
+// `stripe-webhook` alone was recovering the fee rate unrounded and computing the
+// payout as `amount * 0.93` instead of subtracting the commission.
 //
 // `src/lib/` syncs verbatim to the mobile repo, so this is also the app's answer.
 // ─────────────────────────────────────────────────────────────────────────────

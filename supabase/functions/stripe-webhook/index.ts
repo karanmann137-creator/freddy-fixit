@@ -8,10 +8,53 @@
 // two). EVERY branch here that receives money must increment funded_amount, or
 // the invariant silently desynchronises and a payout path will transfer 93% of a
 // job we only partly collected.
+//
+// -- 2026-11-29 ---------------------------------------------------------------
+// THIS REPO COPY WAS STALE AND HAS BEEN REWRITTEN FROM THE DEPLOYED v25. It was
+// missing the whole session-id guard in the `checkout.session.expired` branch
+// (see the ⚠️ comment there), so shipping an edit of the old file would have
+// silently reverted a protection that stops a live checkout being flipped back
+// to 'unpaid'. CLAUDE.md is right that the deployed function is the truth.
+//
+// TWO REAL MONEY DEFECTS WERE FIXED IN THE SAME PASS, both in the `price_topup`
+// branch, and both found by comparing this function against its three siblings
+// rather than by reading it on its own:
+//
+//   1. THE PAYOUT WAS RE-RATED INSTEAD OF SUBTRACTED. `r2(newAmount * 0.93)`
+//      where create-payment-intent, create-milestone-payment and adjust-payment
+//      all use `amount - commission`. Those two forms disagree on 50,000 of the
+//      5,000,000 amounts between $0.01 and $50,000 — every half-dollar price. At
+//      $0.50 the 7% fee rounds to $0.04, so the subtraction pays the contractor
+//      $0.46 and the 0.93 form pays $0.47, and `payout + platform_fee` no longer
+//      equals `amount`. It is now `payoutAfter()`, the one correct form.
+//
+//   2. THE FEE RATE WAS RECOVERED UNROUNDED. `client_fee / amount` raw, where
+//      adjust-payment and `price_preview()` both use
+//      `round(client_fee / amount, 2)`. On a $450.50 job charged a $13.52 fee
+//      the raw quotient is 0.03001110, so the SAME approved price change applied
+//      through this path and through adjust-payment produced two different fees.
+//      It is now `agreedRate()`, shared with both.
+//
+// The fee multiplications also moved to integer cents (`450.50 * 0.03` is
+// 13.514999999999999 in IEEE-754, which floors a fee Postgres rounds up).
+//
+// MONEY: TOUCHES NONE OF THE FOUR PAYOUT GUARDS. Every funded_amount line below
+// is unchanged — `r2` still does those sums, because both operands are already
+// whole cents there and the rounding only clears float noise. What changed is
+// what is WRITTEN to client_fee / platform_fee / total_charged /
+// contractor_payout on an approved price top-up, and `jobs.fully_funded` is a
+// generated column with a one-cent tolerance (`funded_amount >= total_charged
+// - 0.01`) whose two inputs are written here in the same statement, so moving a
+// fee by a cent cannot unfund a job.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
+// Cent arithmetic comes from ONE place for every function that charges a card.
+// See ../_shared/money.ts — its BUG 2 is the 0.93 line that used to be below.
+import { feeOn, totalWith, shareOf, payoutAfter, agreedRate } from "../_shared/money.ts";
 
+// `r2` survives for the funded_amount SUMS, where both operands are already
+// whole cents. Every RATE MULTIPLICATION goes through ../_shared/money.ts.
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 // Fire-and-forget owner alert so a payment problem never goes unnoticed.
@@ -60,6 +103,12 @@ Deno.serve(async (req) => {
 
       if (pi.metadata?.kind === "milestone" && milestoneId) {
         // Milestone stage funded: flip pending -> funded and notify the contractor.
+        //
+        // NOTE: this branch deliberately writes NOTHING to `jobs`. Milestone money
+        // lives entirely on job_milestones — create-milestone-payment never sets
+        // jobs.total_charged either, so `fully_funded` is false for a milestone job
+        // by construction and no job-level payout guard can be misled by it. That
+        // is also why refund-milestone has no jobs.funded_amount to decrement.
         const { data: mrows } = await admin.from("job_milestones")
           .update({ status: "funded", funded_at: new Date().toISOString(), stripe_payment_intent: pi.id })
           .eq("id", milestoneId).eq("status", "pending").select("id, seq, title, job_id");
@@ -85,6 +134,9 @@ Deno.serve(async (req) => {
         }
       } else if (pi.metadata?.kind === "recurring_prepay" && pi.metadata?.prepay_id) {
         // Recurring prepay pool funded: pending -> held. Notify client + reserved pro.
+        // Like the milestone branch above, this writes nothing to `jobs` — the pool
+        // is the ledger, and consume_prepaid_occurrence is what later writes a
+        // per-visit job's funded_amount when a visit is linked.
         const { data: prows } = await admin.from("recurring_prepayments")
           .update({ status: "held", stripe_payment_intent: pi.id })
           .eq("id", pi.metadata.prepay_id).eq("status", "pending")
@@ -139,11 +191,20 @@ Deno.serve(async (req) => {
           if (!already.includes(pi.id)) {
             const newAmount = Number(pc.amount);
             // Preserve the original client-fee rate (0 if referral-waived).
-            const origRate = Number(job.amount) > 0 ? Number(job.client_fee) / Number(job.amount) : 0;
-            const newClientFee = r2(newAmount * origRate);
-            const newTotal = r2(newAmount + newClientFee);
-            const newPlatformFee = r2(newAmount * 0.07);
-            const newPayout = r2(newAmount * 0.93);
+            //
+            // ⚠️ ROUNDED TO 2dp — see defect 2 in the header. This line used the
+            // RAW quotient while adjust-payment and price_preview() both round,
+            // so the same approved change produced two different fees depending
+            // on which path applied it. A waived fee is rate 0 and stays 0.
+            const origRate = agreedRate(job.client_fee, job.amount, 0);
+            const newClientFee = feeOn(newAmount, origRate);
+            const newTotal = totalWith(newAmount, origRate);
+            const newPlatformFee = shareOf(newAmount, 0.07);
+            // ⚠️ SUBTRACTED, not re-rated — see defect 1 in the header. This was
+            // `r2(newAmount * 0.93)`, the only one of the four charging functions
+            // computing it that way, and it disagreed with its siblings on every
+            // half-dollar price.
+            const newPayout = payoutAfter(newAmount, 0.07);
             await admin.from("jobs").update({
               amount: newAmount,
               labour_amount: pc.labour ?? null,
@@ -304,13 +365,30 @@ Deno.serve(async (req) => {
       // destination. If it isn't, nothing breaks — sessions are created with a
       // 2h expiry and job_money_block() stops treating the job as mid-payment
       // after 3h regardless.
+      //
+      // ⚠️ THE SESSION-ID GUARD IS LOAD-BEARING (2026-09-01). Since
+      // create-payment-intent v19 the Pay button is idempotent: a second click
+      // on a job whose price has changed EXPIRES the stale session and opens a
+      // replacement, writing the new session id and a fresh 'processing'. The
+      // expired event for the OLD session then lands a beat later, and matching
+      // on job + 'processing' alone would flip a job with a LIVE checkout back
+      // to 'unpaid'. The client could still pay it — and the deposit branch's
+      // processing->held guard would then match nothing, so the money would be
+      // recorded as a "duplicate charge" while the job stayed unpaid and every
+      // payout guard correctly refused to release it. Only the session that
+      // actually expired may clear the job's state.
+      //
+      // The `is.null` arm keeps the old behaviour for any session opened before
+      // v19 shipped, which carries no stored id; without it those would never
+      // clear and an abandoned checkout would strand the job for the full 3h.
       const cs = event.data.object as Stripe.Checkout.Session;
       const jobId = cs.metadata?.job_id;
       const kind = cs.metadata?.kind;
       if (jobId && (!kind || kind === "deposit")) {
         await admin.from("jobs")
           .update({ payment_status: "unpaid", checkout_started_at: null })
-          .eq("id", jobId).eq("payment_status", "processing");
+          .eq("id", jobId).eq("payment_status", "processing")
+          .or(`stripe_session_id.eq.${cs.id},stripe_session_id.is.null`);
       }
     } else if (event.type === "payment_intent.payment_failed") {
       const pi = event.data.object as Stripe.PaymentIntent;
