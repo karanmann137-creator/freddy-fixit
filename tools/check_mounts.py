@@ -142,40 +142,36 @@ INVARIANTS = {
         # remedy named in an error message and reachable from nowhere.
         "<VerifyCodeModal",
         "offerVerify",
-        # 2026-11-04: the Agents tab is the ONLY surface that can approve an
-        # agent proposal -- admin_review_agent_action carries admin_guard(), so
-        # it needs a real auth.uid() and cannot be called from a SQL session or
-        # an artifact. Drop either half and the queue fills up silently while
-        # every agent waits on an approval that has nowhere to come from.
+        # 2026-11-04, rewritten 2026-12-01: the Follow-ups tab is the ONLY
+        # surface that can clear a finding off the nightly sweep's list.
         #
-        # This is precisely how the predecessor queue died. social_actions was
-        # correct, granted and gated, with working propose/list/review RPCs --
-        # and no UI was ever built for them, so it sat at 0 rows for months and
-        # read as dead code. Both needles, because the nav entry without the
-        # body is an empty tab and the body without the nav entry is a tab that
-        # cannot be reached. Neither throws.
-        '{ key: "agents"',
-        'tab === "agents"',
-        # 2026-11-05: the only caller of the agent-draft-lead edge function.
-        # Its absence is invisible from every direction -- the two RPCs, the
-        # deployed function and the raised Haiku budget on the registry row all
-        # keep existing and throw nothing, the lead cards still render, and the
-        # only symptom is that the owner silently goes back to writing every
-        # follow-up himself. Exactly the shape this table is for.
-        # 2026-11-12: the tab bodies moved to src/pages/admin/. The handler is
-        # still defined here and the button lives in AdminAgentsTab, so the
-        # guard is now three needles across two files: the handler, the tab
-        # mount that passes it down, and (below) the button that calls it.
-        "const draftLead",
-        "<AdminAgentsTab",
-        "draftLead={draftLead}",
+        # This replaces the three Agents-tab needles. The queue they guarded was
+        # real but the tab it lived on was never read: fourteen findings were
+        # raised, two were acted on, and ELEVEN expired untouched -- so the
+        # queue was merged into Follow-ups, where the owner already goes to
+        # chase people. The guard has to follow the surface, or it guards a tab
+        # that no longer exists while the live one is unprotected.
+        #
+        # Both needles, because they fail in opposite directions: the nav entry
+        # without the handler is a tab that lists findings it cannot clear, and
+        # the handler without the nav entry is a tab that cannot be reached.
+        # NEITHER THROWS. This is also precisely how the predecessor queue died
+        # -- social_actions was correct, granted and gated, with working
+        # propose/list/review RPCs, and no UI was ever built for them, so it sat
+        # at 0 rows for months and read as dead code.
+        #
+        # Dropping either half here is worse than it looks, because the sweep is
+        # the only standing watcher for a stranded request -- the defect that
+        # accounted for five of the six requests that ever got an accepted bid.
+        # A finding nobody can clear backs the list up until the real ones are
+        # buried, and an unread list is indistinguishable from a quiet platform.
+        'label: "Follow-ups"',
+        'tab === "leads"',
+        "const closeFollowup",
         # 2026-11-29: admin oversight of a milestone job -- the only place the
         # stage plan, its funding state and a frozen (disputed) stage can be
         # read at all. See the ClientDashboard entry for the failure shape.
         "<MilestonePanel",
-    ],
-    "src/pages/admin/AdminAgentsTab.tsx": [
-        "draftLead(a)",
     ],
     # 2026-11-09: the same lockout one surface further in. The admin-message
     # edge fn asks admin_action_allowed(), so once the 12-hour window lapses it

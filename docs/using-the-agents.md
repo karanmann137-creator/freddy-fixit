@@ -20,39 +20,62 @@ desk.** You read the notes, you decide, you act. Nothing happens behind your bac
 
 ## Where you find them
 
-Admin dashboard → **Agents** tab. Two things are on that page.
+Admin dashboard → **Follow-ups** tab. (This used to be its own **Agents** tab. It was merged
+on 2026-12-01 — see below for why, because the reason is the honest part.)
 
-**The queue, at the top.** Everything waiting on you. It opens on "Waiting on you", and
-there is an "Everything" toggle if you want to see decided items too. Each card tells you in
-a sentence what was found, who it concerns, and their phone and email so you don't have to
-go looking.
-
-**The team, below it.** Every agent that is *supposed* to exist, whether or not it has ever
-run — so an agent that silently died is visible, instead of just being absent. For each one
-you see when it last ran, whether it is overdue, how many notes it has waiting, and what it
-is allowed to spend.
+Everything waiting on you is one list: estimate requests people typed into the website, and
+the notes the overnight check leaves you, newest concern first. Each note tells you in a
+sentence what was found, who it concerns, and their phone and email so you don't have to go
+looking.
 
 ## Your day with it, in practice
 
-You open the Agents tab. The queue has a handful of notes. For each one:
+You open **Follow-ups**. There are a handful of notes. For each one:
 
 **Read the sentence at the top of the card.** That is the whole finding in plain English.
-The grey box underneath is the technical detail — you can ignore it unless you want it.
 
-**If it is a lead, press "Draft a message."** You get a text message and an email, written
-in Freddy's voice, specific to that client's situation. Nothing is sent. You copy it, change
-whatever you want, and send it yourself from your own phone or inbox. If you don't like the
-draft, press "Rewrite the message" and you get another one.
+**Act on it** — make the call, send the message, fix the thing it points at.
 
-**Then press "Mark handled"** once you have made the call or sent the message. That closes
-the note. It does not mean a robot will pick it up — these are handoffs to you, and the
-button says "Mark handled" rather than "Approve" precisely so it never implies otherwise.
+**Then press "Mark done".** That clears the note off your list. Nothing automatic happens
+when you press it; it just records that you dealt with it, so only press it once you
+actually have.
 
-**Or press "Reject"** if the note is not worth acting on. Rejecting always works, including
-on expired notes. Clearing your inbox has to be possible.
+**Or press "Dismiss"** if the note is not worth acting on. If the problem is still there
+tomorrow, the overnight check will raise it again — so dismissing is safe, and clearing your
+list is always possible.
 
-An expired note loses its approve button entirely and tells you so in words. The agent will
-raise a fresh one next time it runs. A button that cannot succeed is worse than no button.
+**Neither button asks you for a sign-in code any more, and that was the point of the
+change.** Before, marking a note done needed the emailed two-step code, because the same
+button could also release work to a robot. Now the two are separated: these notes are things
+*you* do, so the button just writes down what already happened. Anything a robot would
+actually execute still needs the code — the platform refuses to let that kind through this
+button at all.
+
+## Why the Agents tab went away
+
+Worth knowing, because it is a lesson about the product rather than a tidy-up. The Agents
+tab ran for a month. In that month it raised **14 notes. You acted on 2. Eleven expired
+without ever being touched.**
+
+The notes were not the problem — they were real findings about real stranded requests. The
+problem was that they lived on a tab you had no other reason to open, and clearing one cost
+you an emailed code. Two small frictions, and the list quietly stopped being read, which is
+exactly the failure the agents were built to prevent.
+
+So the notes moved to where you already go, and the code requirement came off the half that
+never needed it. **A list nobody reads is the same as no list.**
+
+The one thing the old tab did that a merged list cannot is show you whether an agent has
+*silently stopped running* — an agent with nothing to say looks identical to an agent that
+died. That question moved somewhere better: the **daily health email**, which now includes a
+line about whether the overnight check actually ran. You get told, instead of having to go
+and look.
+
+Also gone: the **"Draft a message"** button, which wrote a text and an email for a lead in
+Freddy's voice. It was the only place the platform spent money on an AI model behind a
+click, and in the month it existed it was used **zero times** — the tab it sat on was the
+unread one. If you want it back, say so and it comes back on the new list; it is a small
+piece of work, not a rebuild.
 
 ## What it costs you
 
@@ -63,15 +86,22 @@ read your database and do arithmetic. The lead agent in particular is a database
 with **no way to reach the internet**, so it cannot spend money even by mistake. That is a
 stronger guarantee than a rule in a document.
 
-**Writing a message costs one cheap AI call, and only when you press the button.** So a
-quiet week costs you nothing, and a busy week costs exactly as much as the work you chose to
-do. Spend follows your decisions instead of running on a timer.
+**Nothing currently costs an AI call at all.** The one button that did — "Draft a message" —
+was removed on 2026-12-01 because it was never used. So today the agents cost you nothing
+whatsoever. The rule it was built to prove still stands and is worth keeping in mind if you
+ask for drafting back: **finding things runs on a timer, writing things runs on a click.** A
+quiet week then costs nothing and a busy week costs exactly as much as the work you chose to
+do, because spend follows your decisions rather than the clock.
 
 **Every agent has a written budget and the platform enforces it.** Each one declares the
 most expensive model it is allowed to reach for and how many calls and how many notes it may
 produce per run. Those limits are checked in the one place notes get written, so an agent
-cannot talk its way past them. The Agents tab shows each budget in plain English next to
-what was actually used, so an agent drifting over budget is a number you can see.
+cannot talk its way past them.
+
+Those budgets are no longer shown on a screen, because with nothing spending anything there
+was nothing to show. If you ever ask for an agent that writes prose, the budget needs to go
+back onto the daily health email in the same breath — a limit nobody can see enforced is
+not really a limit.
 
 If a draft is ever too thin and you want better writing on one specific agent, the fix is to
 raise that one agent's budget — not to loosen the policy for all of them.
@@ -126,14 +156,17 @@ agent is now just the worker that fills it, and the ceiling is whichever one is 
 most to you next. `ops-watchdog` and `contractor-supply` are the cheapest to add, because
 like the lead agent they are answerable with a database query and would cost nothing to run.
 
-## Two things to do
+## One thing to do
 
-**Set `ANTHROPIC_API_KEY` in Supabase** (Edge Functions → Secrets) or the "Draft a message"
-button will tell you it cannot write anything. It is the one piece the drafting step needs
-and it is not in place yet. If the first click reports a problem with the model name instead,
-that is a one-setting fix — say so and it gets corrected.
+**Work the Follow-ups list for a week.** That is the whole ask, and it is the thing that
+decides whether any more of this gets built. The nine recovered leads are two to three
+months old, which is too old for an automated nudge — a cron job is the wrong sender for
+"your estimates are waiting" on a request from August — so they need you personally, and
+they are on the list now with names, phones and emails.
 
-**The nine recovered leads need you personally.** They are two to three months old, which is
-too old for an automated nudge — a cron job is the wrong sender for "your estimates are
-waiting" on a request from August. They are in the queue with names, phones and emails, and
-a draft is one click away on each.
+Eleven notes have already expired unread once. If the merged list gets worked, the next
+agent is worth building. If it doesn't, the answer is fewer agents, not more surface.
+
+(`ANTHROPIC_API_KEY` is still needed in Supabase → Edge Functions → Secrets, but not for
+this — the drafting button is gone. It is what contractor document review, the repair
+analyser and the chat assistant use.)

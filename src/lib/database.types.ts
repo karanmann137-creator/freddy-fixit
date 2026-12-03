@@ -5,6 +5,11 @@
 // a single line) cannot be piped into the assistant's sandbox. The entries were written
 // to match the generator's own shape and alphabetical position, so the next real
 // regeneration should produce no diff here. Verify against the live DB, not this note.
+// Hand-patched 2026-12-02, same way and for the same reason, for the two SMS RPCs the
+// 20261202 migrations changed: sms_account_blocked gained `p_ignore_line_type` (optional,
+// it has a DEFAULT) and sms_kick_verify is new. Both are service_role-only -- the browser
+// cannot call either and typecheck does not enforce grants, so these entries exist so a
+// future caller is described correctly, not because src/ calls them today.
 // One post-processing step: every RPC argument also accepts null, because Postgres
 // does and the app passes null deliberately (omitting an argument instead would
 // change which function signature PostgREST resolves).
@@ -2913,6 +2918,10 @@ export type Database = {
         }[]
       }
       admin_clear_mfa: { Args: { p_user_id: string }; Returns: Json }
+      admin_close_followup: {
+        Args: { p_action_id: string; p_handled: boolean }
+        Returns: Json
+      }
       admin_delete_job: {
         Args: { p_force?: boolean | null; p_job_id: string | null }
         Returns: undefined
@@ -3959,8 +3968,12 @@ export type Database = {
       }
       set_weekly_goal: { Args: { p_goal: number }; Returns: undefined }
       shares_connection: { Args: { other: string }; Returns: boolean }
-      sms_account_blocked: { Args: { p_user_id: string | null }; Returns: string }
+      sms_account_blocked: {
+        Args: { p_ignore_line_type?: boolean | null; p_user_id: string | null }
+        Returns: string
+      }
       sms_e164: { Args: { p_phone: string | null }; Returns: string }
+      sms_kick_verify: { Args: { p_user_id: string | null }; Returns: undefined }
       sms_kind_allowed: { Args: { p_kind: string | null }; Returns: boolean }
       sms_log_write: {
         Args: {

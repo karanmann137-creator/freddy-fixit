@@ -30,6 +30,12 @@
 -- with `create or replace`, so the signature and the proacl on the header line
 -- above it are both unchanged and still accurate. Source:
 -- supabase/migrations/20261129_platform_status_min_app_version.sql.
+-- HAND-PATCHED 2026-12-02, same method, for the SMS line-type change (two
+-- migrations dated 20261202). Appended as a dated addendum at the end of the
+-- file rather than spliced at the sort positions, matching the 2026-11-22 blocks.
+-- Read that addendum before touching sms_*: it records the ACL trap that the
+-- second migration exists to fix, and the grants on it are the live
+-- pg_proc.proacl read back after applying, not the migration's own grant block.
 -- Everything else is generator output. Regenerate to normalise.
 
 -- 245 functions in schema public
@@ -10129,3 +10135,221 @@ $function$;
 -- ⚠️ THIS AND sms_set_opt_in(p_opt_in boolean, p_surface text DEFAULT 'settings') ARE
 -- FROZEN (owner, 2026-11-22): a shipped mobile app calls them for weeks, so a new
 -- parameter needs a DEFAULT and no argument or returned field is ever renamed.
+
+
+-- ============================================================================
+-- ADDENDUM, hand-appended 2026-12-02. NOT produced by the snapshot query.
+-- Migrations 20261202_sms_line_type_by_delivery.sql and
+-- 20261202b_sms_line_type_fix_default_grants.sql. Same method and same reason as
+-- the two blocks above: a full regeneration pulls ~500KB through the assistant's
+-- context. Every `grants:` line is the live `pg_proc.proacl`, read back AFTER
+-- applying BOTH migrations, and the bodies below are `pg_get_functiondef()`
+-- output, not the migration text. The next full snapshot run absorbs this block.
+--
+-- ⚠️ WHY THERE IS A SECOND MIGRATION, AND THE RULE IT ADDS. The first one ended
+-- every section with the block CLAUDE.md prescribes --
+--   revoke all on function ... from public;  grant execute ... to service_role;
+-- -- and reading pg_proc.proacl straight afterwards showed it had removed
+-- NOTHING: `{postgres=X,anon=X,authenticated=X,service_role=X}`. Two correct
+-- rules compose badly. `drop function` + `create` RESETS the ACL, and what it
+-- resets to on a Supabase project is the default grant to `anon` and
+-- `authenticated` issued as THEIR OWN entries, not as PUBLIC; `revoke ... from
+-- public` only ever strips the PUBLIC entry, so against `anon=X/postgres` it is
+-- a silent no-op with no error, no rows and no warning. GENERALISE IT: `revoke
+-- from public` fixes the PUBLIC default, the commoner case here is the per-role
+-- default, and the only way to tell which you have is
+-- has_function_privilege('anon', oid, 'execute').
+-- ============================================================================
+
+-- THE LINE TYPE IS NOW LEARNED BY SENDING, NOT BY ASKING.
+-- Twilio Lookup cannot answer for a Canadian number on this account: it returns
+-- HTTP 200 with `valid: true` and `line_type_intelligence: {type: null,
+-- error_code: 60601}` -- "Authorization required for Canada lookups" -- because
+-- carrier data here sits behind a paid CLNPC contract. Every customer of a
+-- Calgary marketplace has a Canadian number, so the old self-heal in `send-sms`
+-- spent a paid Lookup on the commonest refusal and could never clear it, and the
+-- failure was INSIDE a 200 so nothing logged it. The replacement sends ONE
+-- verification text per number and reads the carrier's delivery receipt.
+
+-- sms_kind_allowed(p_kind text) -> boolean           REPLACED 2026-12-02 (32 -> 33 kinds)
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- Adds 'sms_verify' as the first entry. It is the only kind that exists to
+-- establish whether the channel works at all, so it is listed first rather than
+-- alphabetically, where a reader scanning the whitelist meets it before the
+-- product kinds.
+
+-- sms_account_blocked(p_user_id uuid, p_ignore_line_type boolean) -> text
+--   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
+-- DROP then CREATE, because adding a parameter to the live one-arg signature
+-- would have left both in the catalog and PostgREST would hit overload
+-- ambiguity. The drop is also what reset the ACL -- see the warning at the top of
+-- this block. The line-type branch now splits in two: `landline` is a PROVED
+-- refusal with no bypass, and `unknown` is refused only when
+-- p_ignore_line_type is false. The verification text is the one message that
+-- passes it, which is also why there is no recursion -- an `sms_verify` send can
+-- never return the "we have not yet checked" string that triggers a kick.
+CREATE OR REPLACE FUNCTION public.sms_account_blocked(p_user_id uuid, p_ignore_line_type boolean DEFAULT false)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_enabled boolean;
+  v_eff     date;
+  v_phone   text;
+  v_c       record;
+  v_usage   jsonb;
+begin
+  -- No authz of its own: service_role and postgres only (see the grants at the
+  -- bottom), reached otherwise only from inside `sms_send_allowed` and
+  -- `sms_status`, which each guard first. Granting it to `authenticated` would
+  -- let anyone ask whether an arbitrary uuid has a mobile number on file.
+  if p_user_id is null then
+    return 'Could not work out which account this is.';
+  end if;
+
+  v_enabled := coalesce((select (value #>> '{}')::boolean from public.platform_settings
+                          where key = 'sms_enabled'), false);
+  if not v_enabled then
+    return 'Text messaging is not switched on yet.';
+  end if;
+
+  v_eff := coalesce((select (value #>> '{}')::date from public.platform_settings
+                      where key = 'sms_effective_date'), date '2026-12-03');
+  if (now() at time zone 'America/Edmonton')::date < v_eff then
+    return 'Text messaging starts on ' || to_char(v_eff, 'FMMonth FMDD, YYYY')
+        || '. Until then we only send email.';
+  end if;
+
+  -- One event, one interrupting channel. Push wins where it exists; email goes
+  -- out either way, so this can never produce silence.
+  if public.push_live(p_user_id) then
+    return 'The app will push this instead, so no text is sent.';
+  end if;
+
+  select public.sms_e164(p.phone) into v_phone
+    from public.profiles p where p.id = p_user_id;
+
+  if not found then
+    return 'We could not find that account.';
+  end if;
+  if v_phone is null then
+    return 'There is no mobile number on this account.';
+  end if;
+
+  select * into v_c from public.sms_consent c where c.user_id = p_user_id;
+
+  if not found or v_c.opt_in_at is null then
+    return 'This account has not asked for text messages.';
+  end if;
+  if v_c.opt_out_at is not null and v_c.opt_out_at >= v_c.opt_in_at then
+    return 'This account has turned text messages off.';
+  end if;
+  if v_c.phone is distinct from v_phone then
+    return 'The mobile number on this account changed. Text messages need to be turned on '
+        || 'again for the new number.';
+  end if;
+  if coalesce(v_c.line_type, 'unknown') not in ('mobile', 'voip') then
+    -- Proved unable to receive texts. No bypass: we already know the answer.
+    if v_c.line_type = 'landline' then
+      return 'That number is a landline, so it cannot receive texts.';
+    end if;
+    -- Not yet known. The verification text is the ONE message allowed through
+    -- here, because it is the only thing that can turn this into a known answer.
+    if not p_ignore_line_type then
+      return 'We have not yet checked whether that number can receive texts.';
+    end if;
+  end if;
+
+  v_usage := public.sms_month_usage();
+  if (v_usage ->> 'at_cap')::boolean then
+    return 'This month''s text-message limit (' || (v_usage ->> 'cap')
+        || ') has been reached. Email is still going out as normal.';
+  end if;
+
+  return null;
+end;
+$function$;
+
+-- sms_send_allowed(p_user_id uuid, p_kind text) -> text    REPLACED 2026-12-02
+--   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
+-- ⚠️ THE GRANTS CHANGED. It used to be callable by `authenticated`; the 20261202b
+-- migration revoked that, because nothing under src/ has ever called it (the
+-- opt-in UI uses sms_status / sms_set_opt_in) and its reasons name account facts.
+-- Gains one branch: for kind='sms_verify' it calls sms_account_blocked with
+-- p_ignore_line_type := true and then enforces ONE VERIFY PER NUMBER EVER, keyed
+-- on the phone and status='sent'. Keyed on the phone rather than the account on
+-- purpose -- the thing being learned is a property of the number, and a second
+-- account on the same handset must not pay for a second text. That cap is also
+-- what makes the kick safe: a storm of refused notifications cannot become a
+-- storm of verification texts. Body in the migration.
+
+-- sms_record_delivery(p_provider_sid text, p_status text, p_reason text) -> integer
+--   grants: {postgres=X/postgres,service_role=X/postgres}
+-- REPLACED 2026-12-02 to learn the line type from the first FINAL receipt on an
+-- sms_verify message: 'delivered' -> mobile, and 'undelivered'/'failed' carrying
+-- 21614 or 30006 -> landline. ANYTHING ELSE LEAVES IT NULL AND DOES NOT RETRY --
+-- 30007 (carrier filtering) and 30003 (unreachable) both happen to real mobiles,
+-- so guessing from them would permanently blacklist a working number. The digit
+-- test is boundary-anchored, so '306006' cannot match 30006. The write sits in
+-- its own `begin ... exception` block: a cosmetic line-type write must never take
+-- down the delivery record that is the whole point of the function. `status` is
+-- still never touched -- sms_log_dedupe_key_uniq and sms_log_month_idx are both
+-- PARTIAL on status='sent'. Body in the migration.
+
+-- sms_kick_verify(p_user_id uuid) -> void            NEW 2026-12-02
+--   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
+-- ⚠️ IT HAS NO GUARD OF ITS OWN, BY DESIGN -- "service_role only" is the whole
+-- justification, so the ACL IS the authz. It shipped anon-executable because of
+-- the revoke-from-public no-op described at the top of this block; with
+-- sms_enabled still false that was harmless, and the switch was due to flip the
+-- next day. Anyone holding the public anon key out of the JS bundle could have
+-- fired a verification text at any uuid they could guess. Fixed by 20261202b.
+CREATE OR REPLACE FUNCTION public.sms_kick_verify(p_user_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+begin
+  if p_user_id is null then return; end if;
+
+  perform net.http_post(
+    url := 'https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-sms',
+    headers := jsonb_build_object(
+      'Content-Type','application/json',
+      'Authorization','Bearer <ANON_KEY>',
+      'x-ff-internal', coalesce(public.issue_internal_token('edge-internal'), '')),
+    body := jsonb_build_object(
+      'user_id', p_user_id::text,
+      'kind',    'sms_verify',
+      -- The first text we ever send a person, so `send-sms` appends
+      -- " Reply STOP to opt out." to it. That makes this message both the
+      -- line-type check and the compliance confirmation, which is why it says
+      -- what we will and will not use the channel for.
+      'body',    'Freddy Fix It: job texts are on. We''ll only text about your own '
+                 || 'jobs - visits, estimates and payments. No marketing.'),
+    -- pg_net defaults to 5s and send-sms makes two round trips to Twilio.
+    timeout_milliseconds := 20000
+  );
+exception when others then
+  -- A failed kick must never be allowed to cost someone their consent row,
+  -- which is the only durable half of this.
+  raise warning 'sms_kick_verify failed for %: %', p_user_id, sqlerrm;
+end;
+$function$;
+
+-- sms_set_opt_in(p_opt_in boolean, p_surface text) -> jsonb   REPLACED 2026-12-02
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- SIGNATURE UNCHANGED -- it is one of the two FROZEN functions (see the
+-- 2026-11-22 (b) note above), so `create or replace`, which is also why its ACL
+-- survived. On a successful opt-in for a number whose line type is unknown it
+-- now calls sms_kick_verify, inside its own exception block: the consent row is
+-- the durable half and a Twilio outage must not cost it. Body in the migration.
+
+-- sms_status() -> jsonb                              UNCHANGED 2026-12-02
+--   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- Listed only to record that 20261202b re-issued its grant and
+-- sms_set_opt_in's. Both are called by the browser and must keep
+-- `authenticated`; the three above must not have it.

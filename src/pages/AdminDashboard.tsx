@@ -34,7 +34,6 @@ import AdminPicksTab from "./admin/AdminPicksTab";
 import AdminFlaggedTab from "./admin/AdminFlaggedTab";
 import AdminPrepaidTab from "./admin/AdminPrepaidTab";
 import AdminDisputesTab from "./admin/AdminDisputesTab";
-import AdminAgentsTab from "./admin/AdminAgentsTab";
 import AdminActivityTab from "./admin/AdminActivityTab";
 import AdminHealthTab from "./admin/AdminHealthTab";
 import AdminPlatformTab from "./admin/AdminPlatformTab";
@@ -59,7 +58,7 @@ import AdminPlatformTab from "./admin/AdminPlatformTab";
  *   OPERATE  the day's work — requests in, jobs running, picks, flagged chat,
  *            disputes. Everything here is something a human works THROUGH.
  *   MONEY    money the platform is holding that isn't a job yet.
- *   GROW     pipeline — leads, and the agents that propose work on them.
+ *   GROW     pipeline — people to follow up with, whoever surfaced them.
  *   SYSTEM   the platform itself and the record of what was done to it.
  *
  * ⚠️ DashboardSidebar groups by FIRST APPEARANCE — it walks the array and opens
@@ -80,13 +79,13 @@ const ADMIN_NAV: SidebarItem[] = [
   { key: "flagged",  label: "Flagged chat", icon: "message-square", section: "Operate" },
   { key: "disputes", label: "Disputes", icon: "alert-triangle", section: "Operate" },
   { key: "prepaid",  label: "Prepaid",  icon: "dollar",         section: "Money" },
-  { key: "leads",    label: "Leads",    icon: "user-check",     section: "Grow" },
-  // Agents — the background workers' proposal queue. Sits in Grow, beside the
-  // leads it proposes against, because it IS something to work through: nothing
-  // an agent produces reaches a client, a contractor, a social account or `main`
-  // until it is approved here. `sparkles` because Ic has no bot or cpu glyph and
-  // a missing glyph renders BLANK rather than erroring.
-  { key: "agents",   label: "Agents",   icon: "sparkles",       section: "Grow" },
+  // ONE tab for everything waiting on a human to reach out, whether a visitor
+  // asked for an estimate (`quote_leads`) or the nightly sweep spotted something
+  // going cold (`agent_actions`). It was two tabs until 2026-12-01 and the split
+  // was the reason one of them went unread: "Leads" and "Agents" sat next to each
+  // other in Grow and both meant "phone somebody", so the owner worked whichever
+  // he opened first and eleven of fourteen sweep findings expired untouched.
+  { key: "leads",    label: "Follow-ups", icon: "user-check",   section: "Grow" },
   { key: "health",   label: "Health",   icon: "check",          section: "System" },
   { key: "platform", label: "Platform", icon: "settings",       section: "System" },
   { key: "accounts", label: "Accounts", icon: "user",           section: "System" },
@@ -113,14 +112,18 @@ const ADMIN_NAV: SidebarItem[] = [
  *                             count-driven rule might have hidden it.
  *   Activity                  the audit trail. Append-only, no clear button,
  *                             and it must never look optional.
- *   Agents                    the roster is DECLARED, so an agent that has
- *                             never run is still listed. Hiding the tab on an
- *                             empty queue would hide the only surface that can
- *                             tell you an agent is silently not running — you
- *                             cannot query an absence.
+ *
+ * The Agents tab used to be pinned here too, on the argument that the roster is
+ * DECLARED and hiding the tab would hide the only surface that can tell you an
+ * agent silently stopped — you cannot query an absence. That argument was right
+ * and the answer was in the wrong place: it put a once-a-month question on a tab
+ * the owner had to remember to open. It is now `lead_sweep_running`, check 11 of
+ * `platform_health_check()`, which emails every admin daily and is self-clearing
+ * (green when no sweep is enabled, green when the last run is inside 1.5x the
+ * declared cadence). The absence is still watched; it just comes to him.
  *
  * EARNED — appears the moment it has rows, disappears when it is cleared:
- *   Picks, Flagged chat, Disputes, Prepaid, Leads. All five are exception
+ *   Picks, Flagged chat, Disputes, Prepaid, Follow-ups. All five are exception
  *   queues. Disputes has never had a row on this platform; Picks and Flagged
  *   chat are usually zero. Five permanently-empty items in a rail of twelve is
  *   how the rail stopped being read.
@@ -147,14 +150,14 @@ const ADMIN_NAV: SidebarItem[] = [
 function visibleNav(opts: {
   active: string;
   picks: number; flagged: number; disputes: number; prepaid: number; leads: number;
-  failed: { picks: boolean; flagged: boolean; prepaid: boolean };
+  failed: { picks: boolean; flagged: boolean; prepaid: boolean; leads: boolean };
 }): SidebarItem[] {
-  const show = new Set<string>(["requests", "jobs", "accounts", "health", "platform", "activity", "agents"]);
+  const show = new Set<string>(["requests", "jobs", "accounts", "health", "platform", "activity"]);
   if (opts.picks > 0    || opts.failed.picks)   show.add("picks");
   if (opts.flagged > 0  || opts.failed.flagged) show.add("flagged");
   if (opts.disputes > 0) show.add("disputes");
   if (opts.prepaid > 0  || opts.failed.prepaid) show.add("prepaid");
-  if (opts.leads > 0)    show.add("leads");
+  if (opts.leads > 0    || opts.failed.leads)   show.add("leads");
   show.add(opts.active);
   return ADMIN_NAV.filter(it => show.has(String(it.key)));
 }
@@ -184,33 +187,15 @@ export default function AdminDashboard() {
   const [requests, setRequests] = useState<any[]>([]);
   const [jobs, setJobs] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [tab, setTab] = useState<"health"|"platform"|"requests"|"jobs"|"picks"|"accounts"|"flagged"|"disputes"|"prepaid"|"leads"|"agents"|"activity">("requests");
-  // The agent team. Two reads, two failure flags — `agentsFailed` and
-  // `actionsFailed` are separate because the registry answering while the queue
-  // breaks is a real state, and collapsing them would render a confident "no
-  // agents, nothing pending" for a read that simply didn't happen. A failed read
-  // is never an empty result.
-  const [agentOverview, setAgentOverview] = useState<any>(null);
-  const [agentsFailed, setAgentsFailed] = useState(false);
-  const [agentActions, setAgentActions] = useState<any[]>([]);
-  const [actionsFailed, setActionsFailed] = useState(false);
-  const [busyReview, setBusyReview] = useState<string|null>(null); // action id being approved/rejected
-  // Drafting is a separate button with its own busy id, because it costs a model
-  // call and the owner must be able to tell "writing your message" apart from
-  // "filing your decision". Errors are keyed per action: a failure on one lead
-  // must never read as a failure on the lead below it.
-  const [busyDraft, setBusyDraft] = useState<string|null>(null);
-  const [draftErr, setDraftErr] = useState<Record<string, string>>({});
-  // Which copy button last succeeded. A clipboard write can be refused outright
-  // (insecure context, permission), so the "Copied" label is set only after the
-  // promise resolves — never optimistically, or the owner walks away believing
-  // he has the message.
-  const [copiedKey, setCopiedKey] = useState<string>("");
-  // Per-action edited payload, keyed by action id. Absent means "unedited" —
-  // which is NOT the same as "edited to match", because an absent entry sends
-  // p_payload => null and the RPC keeps what the agent wrote.
-  const [actionEdit, setActionEdit] = useState<Record<string, string>>({});
-  const [agentFilter, setAgentFilter] = useState<"pending"|"all">("pending");
+  const [tab, setTab] = useState<"health"|"platform"|"requests"|"jobs"|"picks"|"accounts"|"flagged"|"disputes"|"prepaid"|"leads"|"activity">("requests");
+  // Findings from the nightly sweep (`agent_lead_response_run`), shown on the
+  // Follow-ups tab under the estimate leads. `followupsFailed` exists for the
+  // usual reason: a failed read is not an empty result, and a confident "nothing
+  // to chase" for a query that never ran is the exact shape of every outage this
+  // platform has had.
+  const [followups, setFollowups] = useState<any[]>([]);
+  const [followupsFailed, setFollowupsFailed] = useState(false);
+  const [busyClose, setBusyClose] = useState<string|null>(null); // finding id being closed
   // Admin action audit trail (admin_audit_tail). `auditFailed` exists because a
   // failed read is not an empty result — an audit log that renders a confident
   // "nothing here" when the query broke is worse than no audit log at all.
@@ -434,20 +419,20 @@ export default function AdminDashboard() {
       setAuditFailed(!!alErr);
       setAudit((al as any[]) ?? []);
     } catch { setAuditFailed(true); setAudit([]); }
-    // The agent team. Both reads carry plain is_admin() server-side (not
-    // admin_guard), deliberately: the second factor rides our own Resend mailer,
-    // and a mailer outage must never blind the admin dashboard. Only the approval
-    // WRITE asks for a code.
+    // Sweep findings for the Follow-ups tab. `p_status: "pending"` rather than
+    // null, which is the whole read now: the queue held 14 rows of which 11 were
+    // expired and 3 decided, and a closed finding is not work. The RPC carries
+    // plain is_admin() server-side, not admin_guard — the second factor rides our
+    // own Resend mailer, and a mailer outage must never blind this dashboard.
     try {
-      const { data: ao, error: aoErr } = await supabase.rpc("admin_agent_overview");
-      setAgentsFailed(!!aoErr);
-      setAgentOverview(aoErr ? null : (ao ?? null));
-    } catch { setAgentsFailed(true); setAgentOverview(null); }
-    try {
-      const { data: aa, error: aaErr } = await supabase.rpc("admin_list_agent_actions", { p_limit: 200, p_status: null });
-      setActionsFailed(!!aaErr);
-      setAgentActions(aaErr ? [] : ((aa as any[]) ?? []));
-    } catch { setActionsFailed(true); setAgentActions([]); }
+      const { data: aa, error: aaErr } = await supabase.rpc("admin_list_agent_actions", { p_limit: 100, p_status: "pending" });
+      setFollowupsFailed(!!aaErr);
+      // Past `expires_at` a finding is STILL literally 'pending' — the status is
+      // stamped by a sweep, not by the clock — so the expired ones are dropped
+      // here. They are not work: the next run raises a fresh row for anything
+      // that is still true.
+      setFollowups(aaErr ? [] : (((aa as any[]) ?? []).filter(a => !a?.is_expired)));
+    } catch { setFollowupsFailed(true); setFollowups([]); }
     // Platform mode + everything the pause is holding. Three separate try/catch
     // blocks so a DB that predates any one of them still renders the rest.
     try {
@@ -579,124 +564,45 @@ export default function AdminDashboard() {
   };
 
   /**
-   * Approve or reject one agent proposal.
+   * Close ONE sweep finding: "I followed up on this" or "not worth chasing".
    *
-   * This is the single gate the whole agent team hangs off. Approving is what
-   * releases the `claim_token` a harness acts on, so it is irreversible from the
-   * agent's point of view — which is why `admin_review_agent_action` carries
-   * `admin_guard()` and writes to `admin_audit_log` immediately after it.
+   * ── WHY THIS IS ITS OWN RPC AND NOT `admin_review_agent_action` ──────────
+   * It used to be that one, and that is why eleven of the fourteen findings this
+   * platform ever produced expired without the owner touching them. Approving
+   * carried `admin_guard()` — `is_admin()` AND `mfa_ok()` — so every single "yes,
+   * I phoned that client" demanded an emailed two-step code. A status stamp that
+   * costs a code is a status stamp nobody applies, and the queue quietly turned
+   * into a list of things that rotted.
    *
-   * `p_payload` is sent only when the owner actually edited the draft. Passing an
-   * unchanged copy would still stamp `edited: true` in the audit log, which turns
-   * "the owner rewrote this" into noise.
+   * `admin_close_followup` is plain `is_admin()` with no second factor, and the
+   * reason that is safe is that it REFUSES any kind `agent_kind_needs_harness()`
+   * calls true — including kinds that do not exist yet, which it treats as needing
+   * a harness so a new one fails safe rather than silently losing its factor. So
+   * the split is by consequence, not by convenience: "I did this myself" is a
+   * stamp, "release this to a bot" still needs the code and still goes through
+   * `admin_review_agent_action`.
    *
-   * The edit box is plain JSON on purpose: an agent's payload shape is per-kind and
-   * not yet settled, and a typed form per kind would silently drop fields it didn't
-   * know about. A parse failure refuses rather than sending a half-read object.
+   * The RPC RETURNS `{ok, reason}` rather than raising, so a refusal arrives as a
+   * sentence the owner can act on instead of a Postgres error. A read error is
+   * never treated as success.
    */
-  const reviewAction = async (a: any, approve: boolean, confirmed = false) => {
-    const raw = actionEdit[a.id];
-    let payload: any = null;
-    if (approve && typeof raw === "string") {
-      try { payload = JSON.parse(raw); }
-      catch { alert("That edited draft isn't valid JSON, so nothing was sent. Fix it or press Reset to go back to what the agent wrote."); return; }
-    }
-    // `needs_harness === false` means no bot will ever act on this kind — it is a
-    // handoff to the owner, so approving it means "I've done this" and the RPC
-    // closes it at `sent`. The confirm text and the optimistic status below both
-    // read the same flag the server reads, so neither can describe an outcome the
-    // DB isn't about to write.
-    const handoff = a.needs_harness === false;
-    if (!confirmed) {
-      const what = approve
-        ? (handoff
-            ? `Mark this ${String(a.kind || "action").replace(/_/g, " ")} as handled?\n\nNothing automatic happens — this just clears it off your list, so only do it once you've actually followed up.`
-            : `Approve this ${String(a.kind || "action").replace(/_/g, " ")} from ${a.agent_label || a.agent}?\n\nOnce approved it is released to the agent to carry out. You can't un-approve it.`)
-        : `Reject this ${String(a.kind || "action").replace(/_/g, " ")}? The agent won't act on it.`;
-      if (!window.confirm(what)) return;
-    }
-    setBusyReview(a.id);
-    const { error } = await supabase.rpc("admin_review_agent_action", {
-      p_action_id: a.id, p_approve: approve, p_payload: payload,
+  const closeFollowup = async (a: any, handled: boolean) => {
+    const what = String(a.kind || "follow-up").replace(/_/g, " ");
+    if (!window.confirm(handled
+      ? `Mark this ${what} as done?\n\nNothing automatic happens — this just clears it off your list, so only do it once you've actually followed up.`
+      : `Dismiss this ${what}? It comes off your list. If the problem is still there tomorrow the nightly sweep will raise it again.`)) return;
+    setBusyClose(a.id);
+    const { data, error } = await supabase.rpc("admin_close_followup", {
+      p_action_id: a.id, p_handled: handled,
     });
-    setBusyReview(null);
-    if (error) {
-      if (await offerVerify(approve ? "approving this agent action" : "rejecting this agent action",
-                            () => reviewAction(a, approve, true))) return;
-      alert("Couldn't save that decision: " + error.message); return;
-    }
-    // Reflect it locally AND reload, so the per-agent pending counts in the header
-    // can't drift from the rows underneath them.
-    setAgentActions(prev => prev.map(x => x.id === a.id
-      ? { ...x, status: approve ? (handoff ? "sent" : "approved") : "rejected" } : x));
-    setActionEdit(prev => { const n = { ...prev }; delete n[a.id]; return n; });
+    setBusyClose(null);
+    if (error) { alert("Couldn't file that: " + error.message); return; }
+    const res = data as any;
+    if (!res?.ok) { alert(res?.reason || "Couldn't file that."); return; }
+    // Drop it locally so the tab and its badge move together, then reload so the
+    // counts can't drift from the rows underneath them.
+    setFollowups(prev => prev.filter(x => x.id !== a.id));
     loadAll();
-  };
-
-  /**
-   * Ask for a drafted follow-up on ONE lead-response finding.
-   *
-   * This is the only place on the platform where a click costs a token, and that
-   * placement is the whole cost design: the agent that FINDS these leads is a
-   * plain Postgres function on pg_cron with no network client, so detection is
-   * free and a quiet day costs nothing. The model runs here, once, on a lead the
-   * owner has already decided to chase.
-   *
-   * `functions.invoke` throws the response body away, so the reason has to be
-   * pulled off `error.context` — otherwise a precise refusal ("that lead is
-   * rejected", "the drafting key isn't set up") arrives as "Edge Function
-   * returned a non-2xx status code" and the owner has nothing to act on.
-   *
-   * On success the draft is written onto the payload server-side, so a reload
-   * keeps it. `saved: false` means it drafted but didn't persist — shown rather
-   * than swallowed, because the money was already spent and the text is still
-   * usable if he copies it now.
-   */
-  const draftLead = async (a: any) => {
-    setBusyDraft(a.id);
-    setDraftErr(prev => { const n = { ...prev }; delete n[a.id]; return n; });
-    try {
-      const { data, error } = await supabase.functions.invoke("agent-draft-lead", {
-        body: { action_id: a.id },
-      });
-      if (error) {
-        let m = error.message || "Couldn't draft that one.";
-        try { const j = await (error as any).context?.json?.(); if (j?.error) m = j.error; } catch { /* error body was not JSON; keep the default message */ }
-        setDraftErr(prev => ({ ...prev, [a.id]: m }));
-        return;
-      }
-      if (!data?.ok || !data?.draft) {
-        setDraftErr(prev => ({ ...prev, [a.id]: data?.error || "Couldn't draft that one." }));
-        return;
-      }
-      // Merge into the row we already hold so the draft appears without a round
-      // trip, then reload to pick up anything else that moved.
-      setAgentActions(prev => prev.map(x => x.id === a.id
-        ? { ...x, payload: { ...(x.payload || {}), draft: data.draft } } : x));
-      if (data.saved === false) {
-        setDraftErr(prev => ({ ...prev, [a.id]: "Drafted, but it didn't save — copy it before you leave this page." }));
-      } else {
-        loadAll();
-      }
-    } catch (e: any) {
-      setDraftErr(prev => ({ ...prev, [a.id]: e?.message || "Couldn't draft that one." }));
-    } finally {
-      setBusyDraft(null);
-    }
-  };
-
-  // Copy that tells the truth. `navigator.clipboard` is absent on insecure
-  // origins and rejects when permission is denied, and a silent failure here
-  // means the owner pastes the previous thing he copied into a client's inbox.
-  const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(prev => (prev === key ? "" : prev)), 1800);
-    } catch {
-      setCopiedKey("");
-      alert("Couldn't copy that — select the text and copy it by hand.");
-    }
   };
 
   // Re-send the new-job email for a request that stalled. This normally happens by
@@ -1098,22 +1004,24 @@ export default function AdminDashboard() {
   const openDisputes = disputes.filter(d => d.status === "open").length;
   const newLeads = leads.filter(l => l.status === "new").length;
   const healthAlerts = health ? ((health.no_bid_count||0) + (health.awaiting_confirm_count||0) + (health.awaiting_approval_count||0) + (health.stale_disputes_count||0)) : 0;
+  // Follow-ups is ONE tab over two sources, so both of its numbers add both:
+  // `openFollowups` is what still wants a phone call, from the sweep or from a
+  // visitor's estimate request. Visibility counts every row, the badge counts
+  // only the ones nobody has looked at yet.
+  const openFollowups = followups.length;
   // The badge counts and the visibility filter read the SAME numbers, so a
-  // visible item can never carry a badge the filter disagreed with. Leads uses
-  // `leads.length` for visibility and `newLeads` for the badge on purpose: the
-  // tab is earned by having any lead at all, but the badge counts only the ones
-  // nobody has looked at yet.
+  // visible item can never carry a badge the filter disagreed with.
   const navItems: SidebarItem[] = visibleNav({
     active: tab,
     picks: picks.length,
     flagged: chatFlags.length,
     disputes: openDisputes,
     prepaid: prepays.length,
-    leads: leads.length,
+    leads: leads.length + openFollowups,
     // A read that failed keeps its tab reachable, so the Retry inside it is
     // reachable too. The badge below still counts rows only — a badge is a
     // count, and there is nothing to count.
-    failed: { picks: picksFailed, flagged: chatFlagsFailed, prepaid: prepaysFailed },
+    failed: { picks: picksFailed, flagged: chatFlagsFailed, prepaid: prepaysFailed, leads: followupsFailed },
   }).map(it => ({
     ...it,
     badge: it.key === "health"   ? (healthAlerts || undefined)
@@ -1125,7 +1033,7 @@ export default function AdminDashboard() {
          : it.key === "accounts" ? (accounts.length || undefined)
          : it.key === "disputes" ? (openDisputes || undefined)
          : it.key === "prepaid"  ? (prepays.length || undefined)
-         : it.key === "leads"    ? (newLeads || undefined)
+         : it.key === "leads"    ? ((newLeads + openFollowups) || undefined)
          : undefined,
   }));
 
@@ -1187,7 +1095,6 @@ export default function AdminDashboard() {
   // ⚠️ Every count here is an existing one, re-read rather than re-queried. A
   // second query would be a second answer, and the rail's badges, the pass and
   // this list would start disagreeing about the same number.
-  const pendingAgentCount = agentActions.filter((a:any) => a.status === "pending").length;
   const adminAttn: { key:string; icon:any; tone:any; title:string; sub:string; cta:string; tab:string }[] = [
     // MONEY FIRST, and the order is the whole point of a capped list. An open
     // dispute freezes a payout — `resolve-dispute` is the only thing that
@@ -1213,11 +1120,15 @@ export default function AdminDashboard() {
       sub:"Requests with no bids, or jobs waiting on a client past the normal window.",
       cta:"Open", tab:"health",
     } : null,
-    pendingAgentCount > 0 ? {
-      key:"agents", icon:"sparkles" as const, tone:"warn" as const,
-      title: pendingAgentCount === 1 ? "1 agent proposal waiting" : pendingAgentCount + " agent proposals waiting",
-      sub:"Nothing an agent drafted leaves the platform until you approve it.",
-      cta:"Review", tab:"agents",
+    // The nightly sweep's findings. These are things ALREADY WRONG on the
+    // platform — a request stranded with no contractor, a trade no pro can
+    // see — not drafts waiting for permission, which is why the wording asks
+    // him to deal with them rather than to approve them.
+    openFollowups > 0 ? {
+      key:"followups", icon:"user-check" as const, tone:"warn" as const,
+      title: openFollowups === 1 ? "1 follow-up waiting" : openFollowups + " follow-ups waiting",
+      sub:"The nightly sweep found these and nothing else is watching them.",
+      cta:"Open", tab:"leads",
     } : null,
   ].filter(Boolean) as any[];
 
@@ -1712,12 +1623,110 @@ export default function AdminDashboard() {
 
         {tab === "disputes" && <AdminDisputesTab disputes={disputes} s={s} disputePhotos={disputePhotos} disputeRespPhotos={disputeRespPhotos} resolveNote={resolveNote} setResolveNote={setResolveNote} busyResolve={busyResolve} resolveDispute={resolveDispute} partialAmt={partialAmt} setPartialAmt={setPartialAmt} />}
 
+        {/*
+          Follow-ups — ONE list of people and problems to chase, whatever
+          surfaced them. Two things were merged in here on 2026-12-01:
+          visitor estimate leads (typed into the site by hand) and the nightly
+          sweep's findings (`agent_lead_response_run()`).
+
+          They were two tabs for a month and the split is the likeliest reason
+          one of them went unread: 14 sweep findings were raised, 2 were acted
+          on, and ELEVEN expired untouched on a tab nobody had a reason to open.
+          Both lists answer the same question — who do I need to get back to —
+          so they are one list, newest concern first.
+
+          Closing a finding is `admin_close_followup`, which carries plain
+          `is_admin()` and NOT `admin_guard()`. That is the deliberate half of
+          this change: these findings are things the OWNER does himself, so the
+          status stamp records what already happened and nothing leaves the
+          platform when he presses it. The RPC still refuses any kind that
+          `agent_kind_needs_harness()` calls true — anything a bot would
+          execute keeps the second factor, and an unknown kind added later is
+          refused rather than quietly losing it.
+        */}
         {tab === "leads" && (
           <div>
-            <p style={{ color:"rgba(var(--ff-muted), .5)", fontSize:".82rem", marginBottom:"1rem", lineHeight:1.5 }}>
-              Estimate requests from visitors who haven't signed up. Reach out, then mark them contacted.
+            <p style={{ color:"rgba(var(--ff-muted), .5)", fontSize:".82rem", marginBottom:"var(--ff-s4)", lineHeight:1.5 }}>
+              People and problems to get back to — estimate requests typed in by visitors, plus whatever the nightly sweep turned up. Deal with it, then clear it off.
             </p>
-            {leads.length === 0 && <p style={{ color:"rgba(var(--ff-muted), .45)" }}>No estimate leads yet.</p>}
+
+            {/* A FAILED READ IS NOT AN EMPTY LIST. The tab stays reachable when
+                this read breaks (see `visibleNav`'s `failed.leads`) precisely so
+                this Retry is reachable, and it must never render as "nothing to
+                follow up on". */}
+            {followupsFailed && (
+              <DashCard style={{ borderColor:"rgba(var(--ff-warn-rgb), .4)" }}>
+                <div style={s.title}>Couldn't load the sweep's findings</div>
+                <div style={{ ...s.meta, marginTop:"var(--ff-s1)" }}>
+                  This is a read error, not an empty list — there may be follow-ups waiting that aren't shown.
+                </div>
+                <div style={{ marginTop:"var(--ff-s3)" }}><Button onClick={() => loadAll()}>Retry</Button></div>
+              </DashCard>
+            )}
+
+            {followups.map((a:any) => (
+              /* The owner is non-technical, so raw JSON is not a readable
+                 finding. Every lead-response kind writes a `summary` into its
+                 payload and that is what renders; the JSON editor that used to
+                 sit here went with the Agents tab, because nothing on this list
+                 is a draft to edit any more. */
+              <DashCard key={a.id} style={{ borderColor:"rgba(var(--ff-warn-rgb), .35)" }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap" as const, gap:"var(--ff-s2)" }}>
+                  <div style={s.title}>{String(a.kind || "follow-up").replace(/_/g, " ")}</div>
+                  <Pill tone="warn">Needs you</Pill>
+                </div>
+                {/* Pre-formatted by `ff_local_ts` in the DB. Never re-format a
+                    time in the browser — that is how two copies drift. */}
+                <div style={{ ...s.meta, color:"rgba(var(--ff-muted), .45)" }}>
+                  Found {a.created_local || ""}{a.agent_label ? " · " + a.agent_label : ""}
+                </div>
+
+                {a.payload?.summary && (
+                  <div style={{ marginTop:"var(--ff-s3)", padding:".65rem .8rem", background:"rgba(var(--ff-fg), .04)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .08)", borderRadius:"8px" }}>
+                    <div style={{ fontSize:".92rem", color:"var(--ff-text)", lineHeight:1.5 }}>
+                      {String(a.payload.summary)}
+                    </div>
+                    {a.payload.detail && (
+                      <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .7)", lineHeight:1.6, marginTop:"var(--ff-s2)" }}>
+                        {String(a.payload.detail)}
+                      </div>
+                    )}
+                    {(a.payload.client || a.payload.email || a.payload.phone) && (
+                      <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .7)", lineHeight:1.6, marginTop:"var(--ff-s2)" }}>
+                        {[a.payload.client, a.payload.email, a.payload.phone].filter(Boolean).map(String).join(" · ")}
+                      </div>
+                    )}
+                    {a.payload.link && String(a.payload.link).startsWith("http") && (
+                      <a href={String(a.payload.link)} target="_blank" rel="noreferrer"
+                         style={{ display:"inline-block", marginTop:"var(--ff-s2)", fontSize:".82rem", color:"var(--ff-c10)", fontWeight:600 }}>
+                        {String(a.payload.action || "Open")} →
+                      </a>
+                    )}
+                    {a.payload.link && !String(a.payload.link).startsWith("http") && a.payload.action && (
+                      <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .55)", marginTop:"var(--ff-s2)" }}>
+                        {String(a.payload.action)}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div style={{ marginTop:"var(--ff-s3)", display:"flex", gap:"var(--ff-s2)", flexWrap:"wrap" as const }}>
+                  <Button disabled={busyClose === a.id} onClick={() => closeFollowup(a, true)}>
+                    {busyClose === a.id ? "…" : "Mark done"}
+                  </Button>
+                  <Button variant="ghost" disabled={busyClose === a.id} onClick={() => closeFollowup(a, false)}>
+                    Dismiss
+                  </Button>
+                </div>
+              </DashCard>
+            ))}
+
+            {/* The empty state names BOTH lists, because an empty tab that only
+                mentions leads reads as a broken sweep. */}
+            {followups.length === 0 && leads.length === 0 && !followupsFailed && (
+              <p style={{ color:"rgba(var(--ff-muted), .45)" }}>Nothing to follow up on — no new estimate leads, and the sweep found nothing.</p>
+            )}
+
             {leads.map(l => (
               /* A <DashCard>, not a <Row>: the payload is the visitor's own
                  words plus two tappable contact links, and the mailto/tel
@@ -1751,30 +1760,6 @@ export default function AdminDashboard() {
             ))}
           </div>
         )}
-
-        {/*
-          Agents — the background team's proposal queue, plus whether each agent is
-          actually running.
-
-          TWO panels, on purpose, because they answer two different questions and a
-          single list could only ever answer the first:
-            · the queue says "what is waiting on me"
-            · the roster says "is anything silently not running at all"
-
-          The roster is the one that matters here. Every outage this platform has
-          ever had was an ABSENCE — an email that never sent, a mount that got
-          dropped, a module that built to zero bytes — and an agent that quietly
-          stops producing looks exactly like an agent with nothing to say. The queue
-          alone cannot tell those apart, which is why the roster reads from
-          agent_registry (a declared list) rather than from the runs it has seen.
-
-          `stale` is computed in the DB against each agent's OWN declared cadence,
-          and a disabled agent is never stale. That is deliberate: `enabled` means "a
-          harness exists and this is expected to run", so nothing goes red until
-          somebody claims it is running. A permanently-red panel is one the owner
-          learns to scroll past, and that would undo the point of having it.
-        */}
-        {tab === "agents" && <AdminAgentsTab agentOverview={agentOverview} agentActions={agentActions} agentFilter={agentFilter} actionsFailed={actionsFailed} loadAll={loadAll} setAgentFilter={setAgentFilter} actionEdit={actionEdit} s={s} busyDraft={busyDraft} draftLead={draftLead} draftErr={draftErr} copyText={copyText} copiedKey={copiedKey} setActionEdit={setActionEdit} busyReview={busyReview} reviewAction={reviewAction} agentsFailed={agentsFailed} />}
 
         {/*
           Activity — every destructive admin action, newest first.

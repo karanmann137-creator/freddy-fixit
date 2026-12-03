@@ -69,6 +69,17 @@ non-zero because a real run really overspent, so it drops back to zero on its ow
 agent is fixed or the allowance is raised. A permanently-red number is one the owner learns
 to ignore, which is why no check here is allowed to be one.
 
+**⚠️ `admin_agent_overview` still exists but SINCE 2026-12-01 NOTHING DISPLAYS IT** — the
+roster panel went with the Agents tab, so `budget_breach_7d` is a detector with no reader,
+which on this platform is the same as absent. Two things follow. The *staleness* half of
+the roster's job was deliberately rehomed to `platform_health_check()` check 11
+(`lead_sweep_running`), which emails the owner daily rather than waiting to be looked at —
+read that, not this RPC, for "is the sweep running". The *spend* half was not rehomed,
+because every agent that can spend is capped at one Haiku call and six of eight are
+`model='none'`: there is nothing yet for a breach to report. **Raising any registry row
+above one model call means adding a spend check to `platform_health_check()` in the same
+ship**, or the budget columns become a policy nobody can see enforced.
+
 **A cap REFUSES, it does not raise.** A raise would roll back the harness's whole
 transaction including the `agent_runs` row that is the only evidence the cap fired. The
 refusal returns the same keys as the success path (`id`, `claim_token`, `status`,
@@ -135,8 +146,9 @@ and the proposals land in a queue he already reads.
 
 Armed: `cron.schedule('agent-lead-response', '0 14 * * *', …)` — 07:00 Calgary, an hour
 before the 15:00 UTC health check so a fresh finding is in the queue when that report
-lands. `expected_every = interval '1 day'`, which `admin_agent_overview`'s 1.5× grace
-margin turns into a 36h window, so `stale` only reddens after two consecutive misses.
+lands. `expected_every = interval '1 day'`, and the same 1.5× grace margin that the retired
+roster panel used now lives in `platform_health_check()` check 11, turning it into a 36h
+window — so `lead_sweep_running` only reddens after two consecutive misses.
 
 First real run: 9 `stale_estimates` findings, `model_calls = 0`.
 
@@ -149,8 +161,8 @@ pasted into a migration, a doc or a commit message** — this repo is PUBLIC.
 **Expiry was a lie, and fixing it honestly would have created a dead row.**
 `agent_propose_action` dedupes on `status in ('pending','approved','sent')`, and a proposal
 past its `expires_at` is still literally `'pending'` — so it was refreshed forever and
-never re-proposed, while the Agents tab claimed approving it "will be refused" and nothing
-checked the column. Adding the refusal alone would have produced a row the owner could
+never re-proposed, while the Agents tab (retired 2026-12-01) claimed approving it "will be
+refused" and nothing checked the column. Adding the refusal alone would have produced a row the owner could
 neither approve nor refresh: *a control that can never succeed is worse than no control*.
 So `public.agent_expire_stale_actions()` flips expired pending rows to `'expired'` and is
 called **from `agent_run_start`**, where no harness can forget it. The UI now removes the
@@ -161,8 +173,9 @@ inbox must always work.
 `exception` block.** A plpgsql `begin…exception` is a subtransaction, so a run row created
 inside one rolls back with the error — and the run row is the only evidence the agent ran
 and failed. Same reason `agent_lead_response_run`'s handler calls `agent_run_finish(…,
-'error', …)` and **returns without re-raising**; `errors_7d` in `admin_agent_overview` is
-what surfaces it.
+'error', …)` and **returns without re-raising**. `errors_7d` in `admin_agent_overview` used
+to surface it; since 2026-12-01 that is `platform_health_check()` check 11, which goes red
+on any errored run in the last 7 days.
 
 ### Handoffs — `agent_kind_needs_harness`
 
@@ -174,46 +187,41 @@ immutable`) returns false for those four, and `admin_review_agent_action` closes
 
 **One predicate, shared by every reader** — it drives the button label ("Mark handled" vs
 "Approve"), the confirm text, the optimistic status in the UI and the status the RPC
-writes, so none of the four can disagree. **An unknown kind returns TRUE**, failing safe
+writes — and, since 2026-12-01, the refusal inside `admin_close_followup`, so dropping the
+second factor cannot leak onto a kind a worker executes. None of them can disagree. **An unknown kind returns TRUE**, failing safe
 toward "approved, waiting on a worker" rather than silently marking work done.
 
-### Draft on approval (2026-11-05) — the one place a model runs, and why it's a button
+### Draft on approval — REMOVED 2026-12-01, and the rule it was built to prove survives
 
-Finding the lead is free. Writing the message to the client is not. So those are two
-different triggers: detection is on the cron and spends nothing, and **drafting hangs off a
-"Draft a message" button on each lead card**. One Haiku call per lead the owner actually
-decided to chase. A quiet day costs zero, and a busy day costs exactly as much as the work
-he chose to do — which is the shape to copy for any future agent whose output a human sends.
+The lead-drafting button and `supabase/functions/agent-draft-lead` were deleted when the
+Agents tab was folded into **Follow-ups** (see `docs/admin.md`). It was the single place on
+this platform where a model ran behind a click, and it ran **zero times** in the month it
+was live — the tab it sat on went unread, which is the same reason 11 of 14 findings
+expired untouched.
 
-- `supabase/functions/agent-draft-lead` (deployed 2026-11-05) is the **only** caller of
-  `agent_lead_draft_context(uuid)` and `agent_lead_draft_save(uuid, jsonb)`. Both are
-  service_role-only, both `create or replace` so the ACL survives, both verified afterwards
-  with `has_function_privilege` rather than by reading the migration.
-- **It is admin-gated in code, not by `verify_jwt`** — the anon key is a valid project-signed
-  JWT that ships in the public bundle. Bearer → `getUser()` → `profiles.role === 'admin'`.
-- **No second factor.** Drafting is reversible and sends nothing, so it is a read-shaped
-  action; the rule is that *irreversible* admin writes carry the factor. What a stolen
-  session could actually do here is run up a token bill, so that is what's capped:
-  `chat_rate_check` at 30/hour, failing open like every other limiter.
-- **The run row opens before the model call and closes on all three outcomes.** A draft that
-  was generated but failed to persist comes back `ok:true, saved:false` with a copy-it-now
-  warning and finishes the run `warn` — the money was already spent, so swallowing it would
-  be the one dishonest option.
-- **The model string is tried from an ordered Haiku-only list and retried on 404 only.**
-  Neither candidate was ever proven against this project's key (`social-bot-brain` names a
-  model and has never run), so a missing model name degrades to the next candidate, while a
-  401/429/5xx fails loudly instead of being retried three times. Only successful calls count
-  toward `model_calls`, so probing cannot inflate reported spend. `LEAD_DRAFT_MODEL` env var
-  overrides the list, which makes a wrong model name a one-env-var fix.
-- **The button is absent, not refused, where the server would say no** — `canDraft` in
-  `AdminDashboard.tsx` mirrors `agent_lead_draft_context`'s own tests exactly
-  (lead-response, non-terminal status, a client name on the payload).
-- `draftLead(a)` is in `tools/check_mounts.py`. Dropping it throws nothing anywhere: the
-  RPCs, the deployed function and the raised budget all keep existing, the cards still
-  render, and the only symptom is the owner quietly going back to writing every follow-up
-  by hand.
-- `ANTHROPIC_API_KEY` must be set in Supabase → Edge Functions → Secrets. Without it the
-  function returns **503 with a plain-English reason**, not a crash.
+**Keep the principle, because it is the expensive half and it generalises:** where an
+agent's output is something a *human* sends, split the triggers — detection on the
+schedule, the model behind a click. Detection stays free because `agent_lead_response_run()`
+is a Postgres function with no network client, so it **cannot spend a token even by
+accident**; that is the shape to reach for first. A quiet day then costs zero and spend is
+proportional to work the owner chose.
+
+What went with it, and what did not:
+- Deleted: the edge function, `canDraft`, `draftLead(a)` and its three `check_mounts.py`
+  needles, and the `LEAD_DRAFT_MODEL` / 503-without-`ANTHROPIC_API_KEY` handling.
+  `ANTHROPIC_API_KEY` is **still required** — six other edge functions call
+  `api.anthropic.com` (`review-contractor`, `scan-image`, `analyze-repair`, `chat`,
+  `newsletter-ai-draft`, `social-bot-brain`), which is also why the host keeps its
+  `tools/check_legal.py` `DECLARED` entry and its Privacy Policy §6.2 row.
+- **Kept, and now dead weight on purpose:** `agent_lead_draft_context(uuid)` and
+  `agent_lead_draft_save(uuid, jsonb)` are service_role-only and no longer have a caller.
+  They are harmless (unreachable with the anon key, verified by `has_function_privilege`)
+  and removing them is a `drop function`, which would reset nothing useful and risks the
+  ACL rule for no gain. Delete them in a cleanup ship, not in a behaviour ship.
+- **`lead-response` stays at `model='haiku'`/`max_model_calls_per_run=1`.** It makes no
+  model calls now, but a CHECK ties `model='none'` to a zero call budget, so the ceiling is
+  the cheap direction to leave it in — and `model` is a **ceiling, not a ban**, so an unused
+  one costs nothing. Lowering it is only safe once nothing on the roster can draft.
 
 ---
 

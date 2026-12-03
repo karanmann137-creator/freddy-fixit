@@ -34,19 +34,40 @@
 // from-number, Twilio returning an error — are the ones that get a non-2xx.
 //
 // ============================================================================
-// THE LINE-TYPE SELF-HEAL, WHICH IS WHY THIS FUNCTION CAN RE-ASK
+// THE LINE TYPE IS LEARNED BY SENDING, NOT BY ASKING (changed 2026-12-02)
 // ============================================================================
-// `sms_send_allowed` refuses a number whose `line_type` is still 'unknown',
-// because texting a landline costs money and reaches nobody. But only this
-// function holds the Twilio credential, so only this function can find out.
-// Left alone that is a deadlock: the gate waits for a fact that nothing is
-// able to establish, and the symptom is a platform that never sends a single
-// text while every check reads green.
+// `sms_send_allowed` refuses a number whose `line_type` is still unknown,
+// because texting a landline costs money and reaches nobody. This function used
+// to resolve that itself with a Twilio Lookup, since it is the only thing
+// holding the credential.
 //
-// So on exactly that one reason, we run a Lookup, record the answer with
-// `sms_record_line_type`, and ask the gate ONCE more. One retry, on one
-// reason, and the second answer is final. A Lookup failure is not a licence to
-// send: we fall through and the original refusal stands.
+// THAT CANNOT WORK IN CANADA, and it failed invisibly. Lookup answers HTTP 200,
+// `valid: true`, and `line_type_intelligence: {type: null, error_code: 60601}`
+// — "Authorization required for Canada lookups". Carrier data on Canadian
+// numbers sits behind a paid CLNPC contract this account does not hold, and
+// every customer of a Calgary marketplace has a Canadian number. Because the
+// failure was INSIDE a 200, `!res.ok` never fired and no log line existed
+// anywhere; it was found only by adding a `console.warn` for the null case.
+// GENERALISE IT: when a provider answers 200, read the payload before
+// believing the envelope.
+//
+// What happens now: on that one refusal we kick ONE verification text
+// (`sms_kick_verify` -> back through this function with kind='sms_verify'), and
+// the carrier's own delivery receipt is the evidence — `sms_record_delivery`
+// turns 'delivered' into 'mobile' and 21614/30006 into 'landline'. A receipt is
+// better evidence than Twilio's guess anyway: it is the carrier saying it
+// handed the message to a handset.
+//
+// ⚠️ THIS IS NO LONGER A RETRY. The old block could clear the refusal and let
+// the current message through; this one cannot, because the answer arrives
+// asynchronously on a different message. The message that triggered the kick
+// is still refused, and the self-heal is for the NEXT one. There is no
+// recursion risk: a 'sms_verify' send is gated by the branch that passes
+// `p_ignore_line_type := true`, which can never return this reason.
+//
+// `lookupLineType` below is deliberately KEPT, unused by the send path, as the
+// `action=lookup` diagnostic — and because it starts working unchanged on the
+// day the CLNPC contract is bought.
 //
 // ============================================================================
 // THE OPT-OUT FOOTER IS APPENDED ON THE FIRST TEXT TO A PERSON
@@ -140,6 +161,22 @@ async function lookupLineType(e164: string): Promise<string | null> {
     }
     const j = await res.json();
     const t = String(j?.line_type_intelligence?.type ?? "").toLowerCase();
+    // ⚠️ A 200 WITH NO TYPE IS THE DANGEROUS ANSWER, AND IT WAS SILENT.
+    // `sms_account_blocked` refuses any number whose line_type is not
+    // 'mobile'/'voip', and this function is the ONLY writer of that column, so
+    // an empty package here blocks EVERY text on the platform. With no log
+    // line the symptom is a system that reads green and has never sent a
+    // message — the absence class this platform keeps getting caught by.
+    // Twilio reports a per-package problem (not entitled, beta not enabled,
+    // carrier data unavailable) INSIDE the package and still answers 200 on
+    // the envelope, so `!res.ok` above never fires and the reason exists
+    // nowhere else. Logs the package only — `j.phone_number` is PII.
+    if (!t) {
+      console.warn(
+        "send-sms: lookup 200 but no line type. valid=" + String(j?.valid)
+        + " package=" + JSON.stringify(j?.line_type_intelligence ?? null),
+      );
+    }
     if (t === "mobile" || t === "landline" || t === "voip") return t;
     // Twilio also returns fixedVoip / nonFixedVoip / personal / tollFree / etc.
     if (t.includes("voip")) return "voip";
@@ -161,8 +198,12 @@ serve(async (req) => {
 
     const body = await req.json().catch(() => ({}));
 
-    // ---- action=lookup: used by the opt-in flow, so the gate's line-type
-    // ---- question is already answered by the time a real send happens.
+    // ---- action=lookup: a DIAGNOSTIC, and nothing in the product calls it.
+    // The opt-in flow used to, to pre-answer the gate's line-type question; it
+    // now kicks a verification text instead (`sms_set_opt_in` -> the header
+    // above says why). Kept because it is how the 60601 finding was made, and
+    // because it starts working unchanged if the CLNPC contract is ever bought
+    // — at which point the opt-in flow could call it again and save a segment.
     if (String(body?.action || "") === "lookup") {
       const phone = String(body?.phone || "").trim();
       if (!phone) return json({ ok: false, error: "missing phone" }, 400);
@@ -213,7 +254,12 @@ serve(async (req) => {
 
     // ---- THE GATE. Consent, platform state, the effective date, the kind
     // ---- whitelist, push arbitration and the monthly cap, all in one answer.
-    let { data: refusal, error: gateErr } = await admin.rpc("sms_send_allowed", {
+    // `const`, not `let`: this answer is never revised. The self-heal below
+    // used to overwrite it after a successful Lookup, and the whole point of
+    // replacing that block is that establishing a line type now takes a
+    // separate message, so THIS refusal stands. Keeping it `let` would leave a
+    // reader looking for the reassignment that is no longer there.
+    const { data: refusal, error: gateErr } = await admin.rpc("sms_send_allowed", {
       p_user_id: userId, p_kind: kind,
     });
     // A gate that cannot be read is a refusal, never a send.
@@ -231,14 +277,25 @@ serve(async (req) => {
     });
     const to = e164raw ? String(e164raw) : null;
 
-    // ---- The one self-heal: establish the line type, then ask once more.
+    // ---- The one self-heal, and it is NOT a retry of this message.
+    //
+    // This used to call `lookupLineType(to)`, ask Twilio what kind of number it
+    // was, write the answer and re-ask the gate. On 2026-12-02 that was proved
+    // to be impossible in Canada: Lookup answers HTTP 200 with error_code 60601
+    // ("Authorization required for Canada lookups") and `type: null` for every
+    // Canadian number, because carrier data here sits behind a paid CLNPC
+    // contract this account does not hold. So the old block spent a paid Lookup
+    // call on the single commonest refusal and could never clear it.
+    //
+    // What replaces it: kick ONE verification text, whose delivery receipt is
+    // what teaches us the line type (see the migration of the same date). That
+    // text is a different message with its own gate pass, so THIS send is still
+    // refused below -- the self-heal is for the NEXT notification, not this one.
+    // `sms_send_allowed` enforces one verify per number ever, so a storm of
+    // refused notifications cannot produce a storm of verification texts.
     if (refusal && String(refusal).startsWith("We have not yet checked") && to) {
-      const t = await lookupLineType(to);
-      if (t) {
-        await admin.rpc("sms_record_line_type", { p_phone: to, p_line_type: t });
-        const re = await admin.rpc("sms_send_allowed", { p_user_id: userId, p_kind: kind });
-        if (!re.error) refusal = re.data;
-      }
+      const kick = await admin.rpc("sms_kick_verify", { p_user_id: userId });
+      if (kick.error) console.error("send-sms: verify kick failed", kick.error);
     }
 
     if (refusal) {

@@ -324,15 +324,79 @@ be read (500 — **a gate that cannot be read is a refusal, never a send**).
 
 Two details worth keeping. The phone is normalised through the same `sms_e164` the gate
 used, so the number texted and the number consent was recorded against cannot differ by
-formatting. And the **line-type self-heal**: only this function holds the Twilio credential,
-so only it can answer the gate's `line_type='unknown'` refusal — left alone that is a
-deadlock whose symptom is a platform that never sends while every check reads green, so on
-exactly that one reason it Lookups, records the result, and re-asks the gate **once**. It
-also exposes `{action:"lookup", phone}` so the opt-in flow answers the question up front.
-The opt-out footer (`" Reply STOP to opt out."`) rides the **first** text only, decided off
+formatting. And the **line-type self-heal** — rewritten 2026-12-02, see the next section,
+which replaces the Lookup described here with a verification text. The opt-out footer (`" Reply STOP to opt out."`) rides the **first** text only, decided off
 `sms_log`; a failed read appends it, because a duplicate footer is cosmetic and a missing one
 is a compliance problem. Twilio error **21610** (the recipient replied STOP to Twilio
 directly) calls `sms_record_opt_out(..., 'twilio_21610')`.
+
+### The line type is learned by SENDING, not by asking (2026-12-02)
+
+`sms_account_blocked` refuses a number whose `line_type` is unknown, because texting a
+landline costs money and reaches nobody. `send-sms` used to resolve that itself with a
+Twilio Lookup, since it is the only thing holding the credential.
+
+**That can never work in Canada, and it failed invisibly.** Lookup answers HTTP 200,
+`valid: true`, and `line_type_intelligence: {type: null, error_code: 60601}` —
+*"Authorization required for Canada lookups"*. Carrier data on Canadian numbers sits
+behind a paid **CLNPC** (Canadian Local Number Portability Consortium) contract this
+account does not hold, and every customer of a Calgary marketplace has a Canadian number.
+Because the failure was **inside a 200**, `!res.ok` never fired and no log line existed
+anywhere; it was found only by adding a `console.warn` on the null case. **Generalise it:
+when a provider answers 200, read the payload before believing the envelope.** This is the
+absence class again — the deadlock's symptom would have been a platform that never sends a
+single text while every check reads green.
+
+**What replaces it (owner's choice of mechanism): prove it by sending.** On that one
+refusal, `send-sms` calls `sms_kick_verify`, which posts one message back through itself
+with `kind='sms_verify'`, and the carrier's own delivery receipt is the evidence —
+`sms_record_delivery` turns `delivered` into `mobile` and `undelivered`/`failed` carrying
+**21614** or **30006** into `landline`. A receipt is better evidence than a guess anyway:
+it is the carrier saying it handed the message to a handset. The verification text is also
+the first text the person ever gets, so it carries the STOP footer and states what the
+channel will and will not be used for — one message doing the line-type check and the
+compliance confirmation at once.
+
+Four properties hold it together, and each is the answer to a way it could go wrong:
+
+**It is no longer a retry.** The old block could clear the refusal and let the current
+message through; this one cannot, because the answer arrives asynchronously on a different
+message. The triggering message is still refused and the heal is for the *next* one.
+
+**Anything other than those codes teaches nothing, with no retry.** 30007 (carrier
+filtering) and 30003 (unreachable) both happen to real mobiles, so guessing from them
+would permanently blacklist a working number. The digit test is boundary-anchored, so
+`306006` cannot match `30006`. The escape hatch is `sms_record_line_type(phone, 'mobile')`,
+service_role only.
+
+**One verify per number, ever** — enforced in `sms_send_allowed`, keyed on the phone and
+`status='sent'`, not on the account, because the thing being learned is a property of the
+number and a second account on the same handset must not pay for a second text. That cap
+is what makes the kick safe: a storm of refused notifications cannot become a storm of
+verification texts.
+
+**No recursion, structurally.** An `sms_verify` send is gated by the branch that passes
+`p_ignore_line_type := true`, which can never return the `"We have not yet checked"` string
+that triggers a kick.
+
+`action=lookup` survives in `send-sms` as a diagnostic nothing in the product calls. It is
+kept because it is how the 60601 finding was made, and because it starts working unchanged
+on the day the CLNPC contract is bought.
+
+**⚠️ The ACL trap this change walked into, which is the more general lesson.** The migration
+ended every section with `revoke all on function … from public; grant execute … to
+service_role;` — the block this repo prescribes — and removed **nothing**. `drop function` +
+`create` resets the ACL to Supabase's defaults, and those are issued as their own per-role
+entries (`anon=X/postgres`), not as PUBLIC, so the revoke was a silent no-op. `sms_kick_verify`
+has **no guard of its own by design** — "service_role only" is its written justification — so
+anon-executable meant anyone holding the public anon key out of the JS bundle could fire a
+verification text at any uuid they could guess. It was harmless only because `sms_enabled`
+was still false, and that switch was scheduled to flip the next day: a hole that is harmless
+until someone flips an unrelated switch is the shape this platform keeps getting hurt by.
+Caught only by reading `pg_proc.proacl` after applying, per the standing rule. Fixed by
+`20261202b_sms_line_type_fix_default_grants.sql`, after grepping `src/` to prove no
+legitimate caller exists. `sms_status()` and `sms_set_opt_in()` keep `authenticated` — they
+are what the opt-in UI will call, and they resolve the caller from `auth.uid()` themselves.
 
 ### `sms-webhook` — one public URL, two jobs, deliberately
 

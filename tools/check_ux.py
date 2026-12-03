@@ -375,7 +375,13 @@ ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 # the GST/BN field and the bookkeeping card on the --ff-s* scale rather than in
 # rem, and the client receipt's hand-rolled HTML moved into src/lib/printDoc.ts,
 # whose stylesheet this checker does not count (same reason as uiStyles.ts).
-SPACING_BASELINE = 1466
+# 1466 -> 1465 on 2026-12-01, EIGHTH fall: the Agents tab was folded into
+# Follow-ups, and the new findings card was written on the --ff-s* scale. Note
+# this is measured with AdminAgentsTab.tsx still in the tree -- the installer
+# deletes it on the owner's machine, so CI measures a tree with 28KB fewer
+# literals than ship.py did. The ratchet only ever moves down, so a local pass
+# guarantees a CI pass; do NOT re-measure against the deleted file and raise it.
+SPACING_BASELINE = 1465
 
 SPACING_PROP = (
     r"(?:gap|rowGap|columnGap|padding|paddingTop|paddingBottom|paddingLeft"
