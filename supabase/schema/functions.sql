@@ -1,44 +1,9 @@
--- GENERATED from the live database on 2026-11-12. Do not edit by hand and do not apply.
+-- GENERATED from the live database on 2026-12-02. Do not edit by hand and do not apply.
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
--- ⚠️ HAND-PATCHED 2026-11-20 for 20261120_document_expiry_dates.sql only:
---    contractors.insurance_expiry_date / .wcb_issued_date, and the expiry test added
---    to get_contractor_directory() / get_contractor_profile(). A full regenerate pulls
---    ~500KB through the assistant's context, so these two deltas were applied by hand
---    and verified against the live database. Everything else is the 2026-11-12 dump.
--- HAND-PATCHED 2026-11-16: the four terms-acceptance functions (accept_terms,
--- admin_terms_tail, current_terms_version, terms_status) and the
--- terms_acceptances table were inserted by hand, in the generator's exact
--- format and at their generated sort positions, because the full snapshot
--- query's result is far too large to pass through an assistant context.
--- HAND-PATCHED 2026-11-20 the same way, for the same reason: platform_trust_stats
--- was inserted at its sort position, copied verbatim from pg_get_functiondef()
--- with its real pg_proc.proacl, not from the migration file -- a grant block in a
--- migration is not evidence that it ran. Verified: proacl carries no bare `=X/`,
--- so PUBLIC is revoked, and has_function_privilege('anon', ...) is true.
--- HAND-PATCHED 2026-11-29, same method, for price_preview -- which was NOT a new
--- function and NOT a change. It had been live since before the 2026-11-12 dump and
--- was missing from this file anyway, found by diffing live pg_proc names against
--- the names in this file: 261 live, 260 here. Its source is now also recorded at
--- supabase/migrations/20261129_price_preview_source_of_record.sql. Note the count
--- line below has always read 245 while the file holds 261 entries -- it is the
--- generator's count from the original dump and the hand patches never touched it,
--- so DO NOT trust it; count the `-- name(args)   grants:` lines instead.
--- HAND-PATCHED 2026-11-29 again, for platform_status, which gained a third jsonb
--- key (min_app_version). Edited IN PLACE rather than re-inserted: it was applied
--- with `create or replace`, so the signature and the proacl on the header line
--- above it are both unchanged and still accurate. Source:
--- supabase/migrations/20261129_platform_status_min_app_version.sql.
--- HAND-PATCHED 2026-12-02, same method, for the SMS line-type change (two
--- migrations dated 20261202). Appended as a dated addendum at the end of the
--- file rather than spliced at the sort positions, matching the 2026-11-22 blocks.
--- Read that addendum before touching sms_*: it records the ACL trap that the
--- second migration exists to fix, and the grants on it are the live
--- pg_proc.proacl read back after applying, not the migration's own grant block.
--- Everything else is generator output. Regenerate to normalise.
 
--- 245 functions in schema public
+-- 263 functions in schema public
 
 -- _accept_bid_internal(p_bid_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public._accept_bid_internal(p_bid_id uuid)
@@ -218,8 +183,7 @@ begin
 
   return jsonb_build_object('version', v_cur, 'accepted', true);
 end;
-$function$
-;
+$function$;
 
 -- admin_action_allowed(p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_action_allowed(p_user_id uuid)
@@ -421,6 +385,67 @@ begin
     jsonb_build_object('note', 'two-step sign-in cleared for this user'));
 
   return jsonb_build_object('ok', true);
+end $function$;
+
+-- admin_close_followup(p_action_id uuid, p_handled boolean)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.admin_close_followup(p_action_id uuid, p_handled boolean)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v public.agent_actions;
+begin
+  -- auth.uid() is tested FIRST and with `is null`, per the null-unsafe-guard rule:
+  -- `v_x <> auth.uid()` is NULL for an anon caller and a NULL `if` does not fire.
+  if auth.uid() is null then
+    raise exception 'admin_close_followup requires a signed-in admin';
+  end if;
+
+  if not public.is_admin() then
+    raise exception 'admin_close_followup requires an admin';
+  end if;
+
+  select * into v from public.agent_actions where id = p_action_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'That follow-up no longer exists.');
+  end if;
+
+  -- THE WHOLE POINT OF THIS FUNCTION. It may only stamp findings the OWNER acts on
+  -- personally - the ones that terminate at 'sent' because a human already made the
+  -- call or sent the email. Anything a harness would execute keeps the second
+  -- factor, via admin_review_agent_action. `agent_kind_needs_harness` returns TRUE
+  -- for an unknown kind, so a kind added later is refused here by default rather
+  -- than quietly losing its factor.
+  if public.agent_kind_needs_harness(v.kind) then
+    return jsonb_build_object(
+      'ok', false,
+      'reason', 'This one is executed by an agent, not by you, so it still needs the '
+             || 'two-step code. Approve it from the queue instead.');
+  end if;
+
+  if v.status not in ('pending', 'approved') then
+    return jsonb_build_object('ok', false,
+      'reason', 'That follow-up is already ' || v.status || '.');
+  end if;
+
+  update public.agent_actions
+     set status      = case when p_handled then 'sent' else 'rejected' end,
+         approved_by = auth.uid(),
+         approved_at = now(),
+         result      = coalesce(result, '{}'::jsonb)
+                       || jsonb_build_object('closed_by_owner', true)
+   where id = p_action_id
+  returning * into v;
+
+  -- Immediately after the guard, so "logged iff committed" comes free: an RPC is one
+  -- transaction, so a refused or failed close rolls its own log row back.
+  perform public.log_admin_action(
+    'admin_close_followup', 'agent_actions', p_action_id::text,
+    jsonb_build_object('kind', v.kind, 'agent', v.agent, 'handled', p_handled));
+
+  return jsonb_build_object('ok', true, 'status', v.status);
 end $function$;
 
 -- admin_delete_job(p_job_id uuid, p_force boolean)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
@@ -1247,6 +1272,43 @@ begin
 end;
 $function$;
 
+-- admin_sms_overview()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.admin_sms_overview()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare v_r jsonb;
+begin
+  if not public.is_admin() then
+    return jsonb_build_object('error', 'admin only');
+  end if;
+
+  select jsonb_build_object(
+    'usage',    public.sms_month_usage(),
+    'enabled',  coalesce((select (value #>> '{}')::boolean from public.platform_settings
+                           where key = 'sms_enabled'), false),
+    'starts',   (select value #>> '{}' from public.platform_settings
+                  where key = 'sms_effective_date'),
+    'opted_in', (select count(*) from public.sms_consent
+                  where opt_in_at is not null
+                    and (opt_out_at is null or opt_out_at < opt_in_at)),
+    'opted_out',(select count(*) from public.sms_consent
+                  where opt_out_at is not null
+                    and (opt_in_at is null or opt_out_at >= opt_in_at)),
+    'landlines',(select count(*) from public.sms_consent where line_type = 'landline'),
+    'unchecked',(select count(*) from public.sms_consent
+                  where opt_in_at is not null and line_type is null),
+    'recent',   coalesce((select jsonb_agg(r) from (
+                  select public.ff_local_ts(created_at) as at, kind, status, reason
+                    from public.sms_log order by created_at desc limit 50) r), '[]'::jsonb)
+  ) into v_r;
+
+  return v_r;
+end;
+$function$;
+
 -- admin_terms_tail(p_limit integer)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_terms_tail(p_limit integer DEFAULT 200)
  RETURNS TABLE(accepted_at timestamp with time zone, email text, role text, version text, surface text)
@@ -1260,8 +1322,7 @@ AS $function$
    where public.is_admin()
    order by t.accepted_at desc
    limit greatest(1, least(coalesce(p_limit, 200), 1000));
-$function$
-;
+$function$;
 
 -- agent_expire_stale_actions()   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.agent_expire_stale_actions()
@@ -3442,8 +3503,7 @@ AS $function$
     (select value #>> '{}' from public.platform_settings where key = 'terms_version'),
     '2026-11-16'
   );
-$function$
-;
+$function$;
 
 -- decline_bid(p_bid_id uuid)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.decline_bid(p_bid_id uuid)
@@ -6115,6 +6175,29 @@ begin
 end;
 $function$;
 
+-- notify_suppressed(p_type text)   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.notify_suppressed(p_type text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+  -- `coalesce(... , false)`: a NULL type is NOT suppressed. `x = any(array[...])`
+  -- is NULL when x is NULL, and a NULL return from here would be read as false
+  -- by one caller and crash another, so it is settled here once.
+  select public.outbound_paused()
+     and coalesce(lower(btrim(p_type)) = any (array[
+           -- Broadcasts: these go to people who are not waiting on anything.
+           -- Silencing them is the whole point of the pause.
+           'job_in_field',
+           'job_still_open',
+           'job_reopened',
+           'seasonal',
+           'vetting_reminder',
+           'contractor_guide'
+         ]), false);
+$function$;
+
 -- notify_user(p_user uuid, p_type text, p_title text, p_body text, p_cta_url text, p_cta_label text)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.notify_user(p_user uuid, p_type text, p_title text, p_body text, p_cta_url text DEFAULT 'https://freddyfixit.ca/client-dashboard'::text, p_cta_label text DEFAULT 'Book now'::text)
  RETURNS void
@@ -6520,6 +6603,14 @@ declare
   v_noadmin    int;
   v_blocked    int;
   v_pros       int;
+  v_sms_on     boolean;
+  v_sms_from   text;
+  v_sms_sent   int;
+  v_sms_deliv  int;
+  v_ag_on      int;
+  v_ag_stale   int;
+  v_ag_err     int;
+  v_ag_names   text;
 begin
   check_name := 'fee_rate_sane';
   ok := (v_rate is not null and v_rate >= 0 and v_rate < 0.20);
@@ -6537,9 +6628,6 @@ begin
   detail := v_bad_fees || ' charged job(s) whose fee != 0 and != amount*rate';
   return next;
 
-  -- Widened 2026-11-04 from 6 names to 15: the original six were money-path
-  -- only; the additions are the GATES and the DOORS. A gate that disappears
-  -- does not raise, and a door that disappears is the 2026-11-04 lockout.
   select string_agg(want, ', ') into v_missing
   from (values ('platform_fee_rate'),('get_job_fee'),('referral_waiver_eligible'),
                ('list_open_jobs'),('admin_rank_contractors'),('kick_reconcile_payouts'),
@@ -6607,15 +6695,11 @@ begin
             end;
   return next;
 
-  -- 8) CAN THE ADMIN ACTUALLY ACT?  (added 2026-11-04, the day it bit)
-  -- Asks admin_action_allowed(id) rather than re-deriving the 12-hour rule, so
-  -- this check and the live gate can never disagree. Self-clearing.
   select count(*) into v_lapsed
   from profiles p
   where p.role = 'admin'
     and not coalesce((public.admin_action_allowed(p.id)->>'ok')::boolean, true);
 
-  -- No admin at all would otherwise read as a clean pass on an empty set.
   select count(*) into v_noadmin from profiles where role = 'admin';
 
   check_name := 'admin_can_act';
@@ -6628,10 +6712,6 @@ begin
             end;
   return next;
 
-  -- 9) contract_ready()'s fifth reason requires stripe_payouts_enabled, so a job
-  -- assigned to a contractor who has not onboarded parks the client on
-  -- ContractPanel's waiting branch indefinitely with no explanation. Named in
-  -- PAYMENT-AUDIT-2026-08-18.md and never enforced until now.
   select count(*), count(distinct j.contractor_id) into v_blocked, v_pros
   from jobs j
   join contractors c on c.id = j.contractor_id
@@ -6646,6 +6726,80 @@ begin
               else v_blocked || ' live job(s) can never be paid: ' || v_pros
                    || ' contractor(s) have not finished Stripe payout onboarding, so '
                    || 'contract_ready() refuses and the client waits with no explanation'
+            end;
+  return next;
+
+  v_sms_on   := coalesce((select (value #>> '{}')::boolean from public.platform_settings
+                            where key = 'sms_enabled'), false);
+  v_sms_from := coalesce((select nullif(btrim(value #>> '{}'), '') from public.platform_settings
+                            where key = 'sms_from_number'), '');
+
+  select count(*) filter (where l.status = 'sent'),
+         count(*) filter (where l.status = 'sent' and l.delivery_status = 'delivered')
+    into v_sms_sent, v_sms_deliv
+  from public.sms_log l
+  where l.created_at > now() - interval '48 hours'
+    and l.created_at < now() - interval '1 hour';
+
+  check_name := 'sms_delivering';
+  ok := case
+          when not v_sms_on   then true
+          when v_sms_from = '' then false
+          when v_sms_sent = 0 then true
+          else v_sms_deliv > 0
+        end;
+  detail := case
+              when not v_sms_on then 'SMS is off (platform_settings.sms_enabled = false) - nothing to check'
+              when v_sms_from = '' then 'SMS is ON but platform_settings.sms_from_number is empty, so every '
+                   || 'send refuses. Set the Twilio number or turn sms_enabled back off.'
+              when v_sms_sent = 0 then 'SMS is on; nothing sent in the last 48h'
+              else v_sms_deliv || ' of ' || v_sms_sent || ' message(s) in the last 48h confirmed delivered'
+                   || case when v_sms_deliv = 0
+                        then ' - NOTHING is landing. Either a Canadian carrier is filtering the number, '
+                             || 'the Twilio account is suspended, or the status callback URL is wrong. '
+                             || 'All three look identical from here.'
+                        else '' end
+            end;
+  return next;
+
+  -- (11) The roster panel, as a row. Only `enabled = true` agents count, so the
+  -- seven never-run roster rows cannot make this red, and turning an agent off is
+  -- a valid way to clear it. `expected_every` NULL means "no cadence declared",
+  -- which is not a promise to run, so it is never stale.
+  select count(*),
+         count(*) filter (
+           where r.expected_every is not null
+             and coalesce(
+                   (select max(x.started_at) from public.agent_runs x where x.agent = r.agent),
+                   '-infinity'::timestamptz
+                 ) < now() - (r.expected_every * 1.5)),
+         string_agg(r.agent, ', ') filter (
+           where r.expected_every is not null
+             and coalesce(
+                   (select max(x.started_at) from public.agent_runs x where x.agent = r.agent),
+                   '-infinity'::timestamptz
+                 ) < now() - (r.expected_every * 1.5))
+    into v_ag_on, v_ag_stale, v_ag_names
+  from public.agent_registry r
+  where r.enabled;
+
+  select count(*) into v_ag_err
+  from public.agent_runs x
+  join public.agent_registry r on r.agent = x.agent and r.enabled
+  where x.status = 'error'
+    and x.started_at > now() - interval '7 days';
+
+  check_name := 'lead_sweep_running';
+  ok := (v_ag_stale = 0 and v_ag_err = 0);
+  detail := case
+              when v_ag_on = 0 then 'no background sweep is enabled - nothing to check'
+              when v_ag_stale > 0 then v_ag_names || ' has not run in over 1.5x its expected '
+                   || 'interval. Nothing is watching for stranded requests or unreachable '
+                   || 'trades, and a sweep that stopped looks identical to a sweep with '
+                   || 'nothing to report. Check the pg_cron job.'
+              when v_ag_err > 0 then v_ag_on || ' sweep(s) running, but ' || v_ag_err
+                   || ' run(s) errored in the last 7 days - see agent_runs.error'
+              else v_ag_on || ' sweep(s) running on schedule'
             end;
   return next;
 end $function$;
@@ -7103,6 +7257,31 @@ CREATE OR REPLACE FUNCTION public.prune_rate_limit_hits()
  SET search_path TO 'public', 'extensions', 'pg_temp'
 AS $function$
   delete from public.rate_limit_hits where window_start < now() - interval '2 days';
+$function$;
+
+-- push_live(p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.push_live(p_user_id uuid)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_n int := 0;
+begin
+  if p_user_id is null then return false; end if;
+
+  -- Inert until the mobile app ships its table. A static reference would make
+  -- this function un-runnable today; EXECUTE keeps it dormant instead, and
+  -- records no catalog dependency on a table another repo owns.
+  if to_regclass('public.push_tokens') is null then return false; end if;
+
+  execute 'select count(*) from public.push_tokens '
+       || 'where user_id = $1 and disabled_at is null'
+    into v_n using p_user_id;
+
+  return coalesce(v_n, 0) > 0;
+end;
 $function$;
 
 -- receipt_on_job_release()   grants: {postgres=X/postgres,service_role=X/postgres}
@@ -8726,6 +8905,677 @@ AS $function$
                or (cr.assigned_contractor_id = auth.uid() and cr.user_id = other));
 $function$;
 
+-- sms_account_blocked(p_user_id uuid, p_ignore_line_type boolean)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_account_blocked(p_user_id uuid, p_ignore_line_type boolean DEFAULT false)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_enabled boolean;
+  v_eff     date;
+  v_phone   text;
+  v_c       record;
+  v_usage   jsonb;
+begin
+  -- No authz of its own: service_role and postgres only (see the grants at the
+  -- bottom), reached otherwise only from inside `sms_send_allowed` and
+  -- `sms_status`, which each guard first. Granting it to `authenticated` would
+  -- let anyone ask whether an arbitrary uuid has a mobile number on file.
+  if p_user_id is null then
+    return 'Could not work out which account this is.';
+  end if;
+
+  v_enabled := coalesce((select (value #>> '{}')::boolean from public.platform_settings
+                          where key = 'sms_enabled'), false);
+  if not v_enabled then
+    return 'Text messaging is not switched on yet.';
+  end if;
+
+  v_eff := coalesce((select (value #>> '{}')::date from public.platform_settings
+                      where key = 'sms_effective_date'), date '2026-12-03');
+  if (now() at time zone 'America/Edmonton')::date < v_eff then
+    return 'Text messaging starts on ' || to_char(v_eff, 'FMMonth FMDD, YYYY')
+        || '. Until then we only send email.';
+  end if;
+
+  -- One event, one interrupting channel. Push wins where it exists; email goes
+  -- out either way, so this can never produce silence.
+  if public.push_live(p_user_id) then
+    return 'The app will push this instead, so no text is sent.';
+  end if;
+
+  select public.sms_e164(p.phone) into v_phone
+    from public.profiles p where p.id = p_user_id;
+
+  if not found then
+    return 'We could not find that account.';
+  end if;
+  if v_phone is null then
+    return 'There is no mobile number on this account.';
+  end if;
+
+  select * into v_c from public.sms_consent c where c.user_id = p_user_id;
+
+  if not found or v_c.opt_in_at is null then
+    return 'This account has not asked for text messages.';
+  end if;
+  if v_c.opt_out_at is not null and v_c.opt_out_at >= v_c.opt_in_at then
+    return 'This account has turned text messages off.';
+  end if;
+  if v_c.phone is distinct from v_phone then
+    return 'The mobile number on this account changed. Text messages need to be turned on '
+        || 'again for the new number.';
+  end if;
+  if coalesce(v_c.line_type, 'unknown') not in ('mobile', 'voip') then
+    -- Proved unable to receive texts. No bypass: we already know the answer.
+    if v_c.line_type = 'landline' then
+      return 'That number is a landline, so it cannot receive texts.';
+    end if;
+    -- Not yet known. The verification text is the ONE message allowed through
+    -- here, because it is the only thing that can turn this into a known answer.
+    if not p_ignore_line_type then
+      return 'We have not yet checked whether that number can receive texts.';
+    end if;
+  end if;
+
+  v_usage := public.sms_month_usage();
+  if (v_usage ->> 'at_cap')::boolean then
+    return 'This month''s text-message limit (' || (v_usage ->> 'cap')
+        || ') has been reached. Email is still going out as normal.';
+  end if;
+
+  return null;
+end;
+$function$;
+
+-- sms_e164(p_phone text)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_e164(p_phone text)
+ RETURNS text
+ LANGUAGE plpgsql
+ IMMUTABLE
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare v_d text;
+begin
+  if p_phone is null then return null; end if;
+  v_d := regexp_replace(p_phone, '[^0-9]', '', 'g');
+  if length(v_d) = 11 and left(v_d, 1) = '1' then v_d := substr(v_d, 2); end if;
+  if length(v_d) <> 10 then return null; end if;
+  if left(v_d, 1) in ('0', '1') or substr(v_d, 4, 1) in ('0', '1') then return null; end if;
+  return '+1' || v_d;
+end;
+$function$;
+
+-- sms_kick_verify(p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_kick_verify(p_user_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+begin
+  if p_user_id is null then return; end if;
+
+  perform net.http_post(
+    url := 'https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-sms',
+    headers := jsonb_build_object(
+      'Content-Type','application/json',
+      'Authorization','Bearer <ANON_KEY>',
+      'x-ff-internal', coalesce(public.issue_internal_token('edge-internal'), '')),
+    body := jsonb_build_object(
+      'user_id', p_user_id::text,
+      'kind',    'sms_verify',
+      -- The first text we ever send a person, so `send-sms` appends
+      -- " Reply STOP to opt out." to it. That makes this message both the
+      -- line-type check and the compliance confirmation, which is why it says
+      -- what we will and will not use the channel for.
+      'body',    'Freddy Fix It: job texts are on. We''ll only text about your own '
+                 || 'jobs - visits, estimates and payments. No marketing.'),
+    -- pg_net defaults to 5s and send-sms makes two round trips to Twilio.
+    timeout_milliseconds := 20000
+  );
+exception when others then
+  -- A failed kick must never be allowed to cost someone their consent row,
+  -- which is the only durable half of this.
+  raise warning 'sms_kick_verify failed for %: %', p_user_id, sqlerrm;
+end;
+$function$;
+
+-- sms_kind_allowed(p_kind text)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_kind_allowed(p_kind text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  select lower(btrim(coalesce(p_kind, ''))) in (
+    -- The one-off that establishes whether a number can receive texts at all.
+    -- See 20261202_sms_line_type_by_delivery.sql for why this is the only way
+    -- to learn that about a Canadian number.
+    'sms_verify',
+    -- Someone is coming to the house, or already on the way.
+    'on_my_way',
+    'visit_reminder',
+    'visit_tomorrow',
+    'visit_confirmed',
+    'visit_slot_released',
+    -- A time was proposed, moved or settled.
+    'schedule_proposed',
+    'schedule_confirmed',
+    'chat_time_proposed',
+    'chat_time_agreed',
+    'reschedule_requested',
+    'walkthrough_proposed',
+    'walkthrough_approved',
+    -- The job is live and something is waiting on this person.
+    'bid_received',
+    'bid_accepted',
+    'job_assigned',
+    'job_confirmed',
+    'contract_signature',
+    'estimate_owed',
+    'completion_pending',
+    -- Money. A balance owed blocks the job, and a payment landing or failing
+    -- is the single thing people most want to hear about without opening email.
+    'balance_owed',
+    'balance_paid',
+    'balance_autopaid',
+    'balance_autopay_failed',
+    -- The milestone and prepay families are here FOR SYMMETRY with the two
+    -- lines above. Excluding them would make an escrowed job behave silently
+    -- differently from a normal one - the asymmetric-guard shape that CLAUDE.md
+    -- says to grep for rather than to introduce.
+    'milestone_funded',
+    'milestone_released',
+    'prepay_funded',
+    'prepay_released',
+    -- The price of the job changed, which is the one update nobody should
+    -- discover late.
+    'price_change_waiting',
+    'price_change_approved',
+    -- Something went wrong and has been settled.
+    'dispute_resolved',
+    -- Chat. Bounded by the throttle it inherits: `notify_new_message()` already
+    -- holds ~15 minutes per (job, recipient) in `message_email_log`, so riding
+    -- that path cannot produce a text per message.
+    'chat_message',
+    'bid_message'
+  );
+  -- DELIBERATELY NOT TEXTED, with the reason, so a later reader can tell an
+  -- exclusion from an oversight:
+  --   job_in_field          lead flow, 141 rows and growing; would eat a shared
+  --                         monthly cap in days and reads as promotional to a
+  --                         carrier, which is what gets a long code filtered.
+  --   nudges and digests    we publish "We do not send marketing or promotional
+  --                         text messages". A nudge is exactly that.
+  --   job_reopened          the owner classed it as a broadcast in the pause
+  --                         list above; keeping it off SMS is consistent.
+  --   recurring_due,        not "during a job" - these arrive between jobs.
+  --   recurring_generated
+  --   admin alerts          the owner has his own channels, and these would
+  --                         burn a cap shared with real client/contractor sends.
+  --   photo_request, request_received, application_approved, review_received,
+  --   rehire_request, account_login_fixed, bid_declined
+  --                         none of them block anything or expire.
+$function$;
+
+-- sms_log_write(p_user_id uuid, p_phone text, p_kind text, p_status text, p_reason text, p_job_id uuid, p_provider_sid text, p_segments integer, p_dedupe_key text)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_log_write(p_user_id uuid, p_phone text, p_kind text, p_status text, p_reason text DEFAULT NULL::text, p_job_id uuid DEFAULT NULL::uuid, p_provider_sid text DEFAULT NULL::text, p_segments integer DEFAULT 1, p_dedupe_key text DEFAULT NULL::text)
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_id bigint;
+begin
+  insert into public.sms_log (user_id, phone, kind, job_id, status, reason,
+                              provider_sid, segments, dedupe_key)
+  values (p_user_id, coalesce(public.sms_e164(p_phone), coalesce(p_phone, 'unknown')),
+          coalesce(nullif(btrim(p_kind), ''), 'unknown'), p_job_id,
+          coalesce(nullif(btrim(p_status), ''), 'error'), p_reason,
+          p_provider_sid, greatest(1, coalesce(p_segments, 1)), p_dedupe_key)
+  on conflict (dedupe_key) where dedupe_key is not null and status = 'sent'
+  do nothing
+  returning id into v_id;
+
+  if v_id is not null and p_status = 'sent' then
+    begin
+      perform public.sms_volume_alert();
+    exception when others then
+      raise warning 'sms_volume_alert failed: %', sqlerrm;
+    end;
+  end if;
+
+  return v_id;
+end;
+$function$;
+
+-- sms_month_usage()   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_month_usage()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_cap  int;
+  v_sent int;
+  v_from timestamptz;
+begin
+  v_cap := coalesce((select (value #>> '{}')::int from public.platform_settings
+                      where key = 'sms_monthly_cap'), 500);
+  v_from := date_trunc('month', (now() at time zone 'America/Edmonton'))
+            at time zone 'America/Edmonton';
+
+  select count(*) into v_sent
+    from public.sms_log
+   where status = 'sent' and created_at >= v_from;
+
+  return jsonb_build_object(
+    'sent',   coalesce(v_sent, 0),
+    'cap',    v_cap,
+    'month',  to_char((now() at time zone 'America/Edmonton')::date, 'YYYY-MM'),
+    'pct',    case when v_cap > 0 then round(100.0 * coalesce(v_sent, 0) / v_cap) else 0 end,
+    'at_cap', coalesce(v_sent, 0) >= v_cap
+  );
+end;
+$function$;
+
+-- sms_record_delivery(p_provider_sid text, p_status text, p_reason text)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_record_delivery(p_provider_sid text, p_status text, p_reason text DEFAULT NULL::text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_sid    text := nullif(btrim(coalesce(p_provider_sid, '')), '');
+  v_status text := lower(nullif(btrim(coalesce(p_status, '')), ''));
+  v_reason text := nullif(btrim(coalesce(p_reason, '')), '');
+  v_n      int  := 0;
+  v_kind   text;
+  v_phone  text;
+  v_type   text;
+begin
+  if v_sid is null or v_status is null then return 0; end if;
+
+  if v_status not in ('accepted','queued','scheduled','sending','sent',
+                      'delivered','undelivered','failed','canceled','cancelled') then
+    v_status := 'unknown';
+  end if;
+
+  update public.sms_log l
+     set delivery_status = v_status,
+         delivery_at     = now(),
+         delivery_reason = v_reason
+   where l.provider_sid = v_sid
+     and coalesce(l.delivery_status, '') not in ('delivered','undelivered','failed')
+  returning l.kind, l.phone into v_kind, v_phone;
+
+  get diagnostics v_n = row_count;
+
+  -- ---- Learn the line type from the receipt, on the verification text only.
+  -- Guarded on v_n > 0, so only the FIRST final receipt for a message teaches
+  -- us anything -- the update above refuses to overwrite a settled verdict, and
+  -- this must not draw a conclusion from a callback it just ignored.
+  if v_n > 0 and v_kind = 'sms_verify' and v_phone is not null then
+    v_type := case
+      -- The carrier handed it to a handset. That is a mobile, by definition.
+      when v_status = 'delivered' then 'mobile'
+      -- 21614 "not a valid mobile number", 30006 "landline or unreachable
+      -- carrier". Matched on a digit boundary so 306006 or 121614 inside a
+      -- message SID or a free-text reason cannot trigger it.
+      when v_status in ('undelivered','failed')
+           and coalesce(v_reason, '') ~ '(^|[^0-9])(21614|30006)([^0-9]|$)'
+        then 'landline'
+      -- EVERYTHING ELSE LEAVES IT UNKNOWN ON PURPOSE. 30007 is a carrier
+      -- filter and 30003 an unreachable handset; both happen to real mobiles,
+      -- and recording either as a landline would permanently block a number
+      -- the person cannot unblock from their own settings screen.
+      else null
+    end;
+
+    if v_type is not null then
+      -- Cosmetic relative to the receipt itself, so it gets its own guard: a
+      -- failure here must not lose the delivery row, which is the evidence.
+      begin
+        perform public.sms_record_line_type(v_phone, v_type);
+      exception when others then
+        raise warning 'sms_record_delivery: line type write failed for %: %', v_sid, sqlerrm;
+      end;
+    end if;
+  end if;
+
+  return v_n;
+end;
+$function$;
+
+-- sms_record_line_type(p_phone text, p_line_type text)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_record_line_type(p_phone text, p_line_type text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_phone text := public.sms_e164(p_phone);
+  v_type  text := lower(coalesce(nullif(btrim(p_line_type), ''), 'unknown'));
+  v_n     int  := 0;
+begin
+  if v_phone is null then return 0; end if;
+  v_type := case
+    when v_type = 'mobile' then 'mobile'
+    when v_type in ('voip', 'fixedvoip', 'nonfixedvoip') then 'voip'
+    when v_type in ('landline', 'fixedline') then 'landline'
+    else 'unknown'
+  end;
+
+  update public.sms_consent c
+     set line_type = v_type, line_type_at = now(), updated_at = now()
+   where c.phone = v_phone;
+
+  get diagnostics v_n = row_count;
+  return v_n;
+end;
+$function$;
+
+-- sms_record_opt_out(p_phone text, p_source text)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_record_opt_out(p_phone text, p_source text DEFAULT 'stop_reply'::text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_phone text := public.sms_e164(p_phone);
+  v_n     int  := 0;
+begin
+  if v_phone is null then return 0; end if;
+
+  with targets as (
+    select p.id from public.profiles p where public.sms_e164(p.phone) = v_phone
+  )
+  insert into public.sms_consent (user_id, phone, opt_out_at, opt_out_source, updated_at)
+  select t.id, v_phone, now(), coalesce(nullif(btrim(p_source), ''), 'stop_reply'), now()
+    from targets t
+  on conflict (user_id) do update set
+    opt_out_at     = now(),
+    opt_out_source = excluded.opt_out_source,
+    updated_at     = now();
+
+  get diagnostics v_n = row_count;
+  return v_n;
+end;
+$function$;
+
+-- sms_send_allowed(p_user_id uuid, p_kind text)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_send_allowed(p_user_id uuid, p_kind text DEFAULT NULL::text)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_phone text;
+begin
+  -- `auth.uid() is null` FIRST and alone: `auth.uid() <> p_user_id` is NULL for
+  -- an unauthenticated caller and a NULL `if` condition does not fire, which is
+  -- the bug family this platform has had twenty-six of.
+  if auth.uid() is null then
+    null;
+  elsif auth.uid() <> p_user_id and not public.is_admin() then
+    return 'You are not allowed to ask about this account.';
+  end if;
+
+  if p_user_id is null then
+    return 'Could not work out which account this is.';
+  end if;
+
+  -- Policy before people: a kind that never texts should not cause a single
+  -- per-user lookup, and the refusal is not something this person can change.
+  -- A NULL kind is refused too - an unnamed event cannot be shown to be urgent.
+  if not public.sms_kind_allowed(p_kind) then
+    return 'This kind of update is not sent by text'
+        || coalesce(' (' || nullif(btrim(p_kind), '') || ')', '')
+        || '. Email and the in-app bell carry it.';
+  end if;
+
+  -- The pause, asked the shared way. CONSEQUENCE, STATED ON PURPOSE: none of
+  -- the kinds `sms_kind_allowed` permits are on the broadcast list, so this
+  -- branch can never fire today and `set_platform_mode('paused')` no longer
+  -- stops texts. That is exactly what the owner asked for on 2026-11-22 -
+  -- a pause must not silence updates about work already under way - and
+  -- `sms_enabled = false` remains the kill switch. The call stays here rather
+  -- than being deleted as dead code so that the day a broadcast kind is added
+  -- to the list above, the pause covers it with no further change.
+  if public.notify_suppressed(p_kind) then
+    return 'Outbound messages are paused while the site is under maintenance.';
+  end if;
+
+  -- ---- The verification text. Every other rule still applies to it: it is
+  -- ---- refused before the effective date, without consent, after an opt-out,
+  -- ---- when push is live and at the monthly cap. The ONLY thing it is allowed
+  -- ---- past is the unknown line type that it exists to resolve.
+  if lower(btrim(coalesce(p_kind, ''))) = 'sms_verify' then
+    select public.sms_e164(p.phone) into v_phone
+      from public.profiles p where p.id = p_user_id;
+    if v_phone is null then
+      return 'There is no mobile number on this account.';
+    end if;
+
+    -- Nothing to establish.
+    if exists (select 1 from public.sms_consent c
+                where c.user_id = p_user_id
+                  and c.line_type in ('mobile', 'voip', 'landline')) then
+      return 'We already know whether that number can receive texts.';
+    end if;
+
+    -- ONE PER NUMBER, EVER. Keyed on the phone and on status='sent', so a
+    -- refusal (which logs 'blocked') does not burn the single attempt, and a
+    -- new number on the same account gets its own check.
+    if exists (select 1 from public.sms_log l
+                where l.phone = v_phone
+                  and l.kind = 'sms_verify'
+                  and l.status = 'sent') then
+      return 'A check text has already been sent to that number.';
+    end if;
+
+    return public.sms_account_blocked(p_user_id, true);
+  end if;
+
+  return public.sms_account_blocked(p_user_id);
+end;
+$function$;
+
+-- sms_set_opt_in(p_opt_in boolean, p_surface text)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_set_opt_in(p_opt_in boolean, p_surface text DEFAULT 'settings'::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_uid   uuid := auth.uid();
+  v_phone text;
+begin
+  if v_uid is null then
+    raise exception 'Sign in to change your text message settings.';
+  end if;
+
+  select public.sms_e164(p.phone) into v_phone from public.profiles p where p.id = v_uid;
+
+  if p_opt_in and v_phone is null then
+    raise exception 'Add a mobile number to your profile first.';
+  end if;
+
+  if p_opt_in then
+    insert into public.sms_consent (user_id, phone, opt_in_at, opt_in_surface, updated_at)
+    values (v_uid, v_phone, now(), coalesce(nullif(btrim(p_surface), ''), 'unknown'), now())
+    on conflict (user_id) do update set
+      opt_in_at      = now(),
+      opt_in_surface = excluded.opt_in_surface,
+      line_type      = case when sms_consent.phone is distinct from excluded.phone
+                            then null else sms_consent.line_type end,
+      line_type_at   = case when sms_consent.phone is distinct from excluded.phone
+                            then null else sms_consent.line_type_at end,
+      phone          = excluded.phone,
+      updated_at     = now();
+  else
+    insert into public.sms_consent (user_id, phone, opt_out_at, opt_out_source, updated_at)
+    values (v_uid, coalesce(v_phone, 'unknown'), now(),
+            coalesce(nullif(btrim(p_surface), ''), 'settings'), now())
+    on conflict (user_id) do update set
+      opt_out_at     = now(),
+      opt_out_source = excluded.opt_out_source,
+      updated_at     = now();
+  end if;
+
+  -- ---- Establish whether that number can actually receive a text, the only
+  -- ---- way available to us in Canada: send one and read the receipt.
+  -- Its own exception block, for the same reason a welcome email gets one -- a
+  -- failed kick is never worth the consent row it would roll back. Skipped when
+  -- the answer is already on file, so changing an unrelated setting does not
+  -- re-send anything. Before the effective date this is refused by the gate and
+  -- logs 'blocked', which costs nothing and burns no attempt; `send-sms` kicks
+  -- it again the next time a real notification is refused for want of a type.
+  if p_opt_in then
+    begin
+      if not exists (select 1 from public.sms_consent c
+                      where c.user_id = v_uid
+                        and c.line_type in ('mobile', 'voip', 'landline')) then
+        perform public.sms_kick_verify(v_uid);
+      end if;
+    exception when others then
+      raise warning 'sms_set_opt_in: verify kick failed for %: %', v_uid, sqlerrm;
+    end;
+  end if;
+
+  return public.sms_status();
+end;
+$function$;
+
+-- sms_status()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_status()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_uid   uuid := auth.uid();
+  v_phone text;
+  v_c     record;
+begin
+  if v_uid is null then
+    return jsonb_build_object('signed_in', false, 'opted_in', false);
+  end if;
+
+  select public.sms_e164(p.phone) into v_phone from public.profiles p where p.id = v_uid;
+  select * into v_c from public.sms_consent c where c.user_id = v_uid;
+
+  return jsonb_build_object(
+    'signed_in',    true,
+    'has_phone',    v_phone is not null,
+    'phone',        v_phone,
+    'opted_in',     v_c.opt_in_at is not null
+                      and (v_c.opt_out_at is null or v_c.opt_out_at < v_c.opt_in_at),
+    'opt_in_at',    v_c.opt_in_at,
+    'stale_phone',  v_c.opt_in_at is not null and v_c.phone is distinct from v_phone,
+    'line_type',    v_c.line_type,
+    'blocked',      public.sms_account_blocked(v_uid)
+  );
+end;
+$function$;
+
+-- sms_volume_alert()   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_volume_alert()
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_u      jsonb := public.sms_month_usage();
+  v_sent   int   := (v_u ->> 'sent')::int;
+  v_cap    int   := (v_u ->> 'cap')::int;
+  v_month  text  := v_u ->> 'month';
+  v_level  text;
+  v_key    text;
+  v_title  text;
+  v_body   text;
+  v_admin  uuid;
+  v_break  text;
+begin
+  if v_cap <= 0 then return 'no cap'; end if;
+
+  if v_sent >= v_cap then
+    v_level := 'cap';
+  elsif v_sent >= (v_cap * 4) / 5 then
+    v_level := 'warn';
+  else
+    return 'under';
+  end if;
+
+  v_key := 'sms_volume:' || v_month || ':' || v_level;
+  if not ((public.alert_should_send(v_key, 60 * 24 * 40) ->> 'send')::boolean) then
+    return 'throttled';
+  end if;
+
+  select string_agg(kind || ': ' || n, E'\n' order by n desc) into v_break
+    from (select kind, count(*) as n
+            from public.sms_log
+           where status = 'sent'
+             and created_at >= date_trunc('month', (now() at time zone 'America/Edmonton'))
+                               at time zone 'America/Edmonton'
+           group by kind) k;
+
+  v_title := case when v_level = 'cap'
+    then 'Text messages STOPPED: monthly limit of ' || v_cap || ' reached'
+    else 'Text messages at ' || (v_u ->> 'pct') || '% of the monthly limit' end;
+
+  v_body :=
+    case when v_level = 'cap'
+      then 'Freddy Fix It has sent ' || v_sent || ' text messages in ' || v_month
+        || ', which is the whole monthly limit of ' || v_cap || '.' || E'\n\n'
+        || 'Texting has stopped for the rest of the month. Email is still going out as '
+        || 'normal, so nobody has missed anything important.'
+      else 'Freddy Fix It has sent ' || v_sent || ' of ' || v_cap
+        || ' text messages in ' || v_month || '.' || E'\n\n'
+        || 'Nothing has stopped. At ' || v_cap || ' texting pauses for the rest of the '
+        || 'month and email carries on by itself.'
+    end
+    || E'\n\nThis month so far, by type:\n' || coalesce(v_break, '(none)')
+    || E'\n\n'
+    || '----------------------------------------' || E'\n'
+    || 'COPY EVERYTHING BELOW THIS LINE AND PASTE IT TO CLAUDE' || E'\n'
+    || '----------------------------------------' || E'\n\n'
+    || 'Our SMS volume hit ' || (v_u ->> 'pct') || '% of the monthly cap ('
+    || v_sent || ' of ' || v_cap || ' in ' || v_month || '). Per-type breakdown:' || E'\n'
+    || coalesce(v_break, '(none)') || E'\n\n'
+    || 'Read docs/notifications-and-email.md and '
+    || 'supabase/migrations/20261119_sms_consent_and_caps.sql, then query sms_log for '
+    || 'this month and tell me, in plain English:' || E'\n'
+    || '1. Which message types are driving the volume, and roughly what each costs us.'
+    || E'\n'
+    || '2. Whether any of them duplicate an email we already send -- if a type sends both, '
+    || 'say which one I should drop.' || E'\n'
+    || '3. Whether this volume is real growth or a loop (the same person or job texted '
+    || 'more than once for the same thing).' || E'\n'
+    || '4. Only then: whether to raise platform_settings.sms_monthly_cap, and to what.'
+    || E'\n\n'
+    || 'Do not raise the cap before showing me the per-type breakdown and your answer to '
+    || 'number 3. If it is a loop, fix the loop instead of the cap.';
+
+  for v_admin in select id from public.profiles where role = 'admin' loop
+    perform public._notify(v_admin, 'sms_cap_alert', v_title, v_body, null);
+  end loop;
+
+  return 'alerted:' || v_level;
+end;
+$function$;
+
 -- social_bot_secret()   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.social_bot_secret()
  RETURNS text
@@ -9048,8 +9898,7 @@ begin
     'needed',           (v_ver is distinct from v_cur)
   );
 end;
-$function$
-;
+$function$;
 
 -- tg_job_contracts_touch()   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.tg_job_contracts_touch()
@@ -9409,947 +10258,3 @@ begin
 end;
 $function$;
 
-
-
--- ============================================================================
--- ADDENDUM, hand-appended 2026-11-19. NOT produced by the snapshot query.
--- The eleven SMS consent/cap functions applied that day (migrations
--- 20261119_sms_consent_and_caps.sql, 20261119_sms_cap_alert_survives_pause.sql,
--- 20261119_sms_revoke_authenticated.sql). A full regeneration moves ~600 KB of
--- functions.sql + tables.sql + database.types.ts through the assistant's context
--- window, which one session cannot carry -- so this block was appended by hand from
--- the migration source, which is byte-identical to what was applied. The grants are
--- the live `pg_proc.proacl` values read back AFTER the revoke fix, not the migration's.
--- The next full snapshot run absorbs this block; delete it then.
--- ============================================================================
-
--- sms_e164(p_phone text)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
-create or replace function public.sms_e164(p_phone text)
-returns text
-language plpgsql
-immutable
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare v_d text;
-begin
-  if p_phone is null then return null; end if;
-  v_d := regexp_replace(p_phone, '[^0-9]', '', 'g');
-  if length(v_d) = 11 and left(v_d, 1) = '1' then v_d := substr(v_d, 2); end if;
-  if length(v_d) <> 10 then return null; end if;
-  -- NANP: area code and exchange both start 2-9. Catches '0000000000' and most typos.
-  if left(v_d, 1) in ('0', '1') or substr(v_d, 4, 1) in ('0', '1') then return null; end if;
-  return '+1' || v_d;
-end;
-$function$;
-
--- sms_month_usage()   grants: {postgres=X/postgres,service_role=X/postgres}
-create or replace function public.sms_month_usage()
-returns jsonb
-language plpgsql
-stable security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_cap  int;
-  v_sent int;
-  v_from timestamptz;
-begin
-  v_cap := coalesce((select (value #>> '{}')::int from public.platform_settings
-                      where key = 'sms_monthly_cap'), 500);
-  v_from := date_trunc('month', (now() at time zone 'America/Edmonton'))
-            at time zone 'America/Edmonton';
-
-  select count(*) into v_sent
-    from public.sms_log
-   where status = 'sent' and created_at >= v_from;
-
-  return jsonb_build_object(
-    'sent',   coalesce(v_sent, 0),
-    'cap',    v_cap,
-    'month',  to_char((now() at time zone 'America/Edmonton')::date, 'YYYY-MM'),
-    'pct',    case when v_cap > 0 then round(100.0 * coalesce(v_sent, 0) / v_cap) else 0 end,
-    'at_cap', coalesce(v_sent, 0) >= v_cap
-  );
-end;
-$function$;
-
--- sms_send_allowed(p_user_id uuid, p_kind text default null)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
-create or replace function public.sms_send_allowed(p_user_id uuid, p_kind text default null)
-returns text
-language plpgsql
-stable security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_enabled  boolean;
-  v_eff      date;
-  v_phone    text;
-  v_c        record;
-  v_usage    jsonb;
-begin
-  if auth.uid() is null then
-    null;
-  elsif auth.uid() <> p_user_id and not public.is_admin() then
-    return 'You are not allowed to ask about this account.';
-  end if;
-
-  if p_user_id is null then
-    return 'Could not work out which account this is.';
-  end if;
-
-  v_enabled := coalesce((select (value #>> '{}')::boolean from public.platform_settings
-                          where key = 'sms_enabled'), false);
-  if not v_enabled then
-    return 'Text messaging is not switched on yet.';
-  end if;
-
-  v_eff := coalesce((select (value #>> '{}')::date from public.platform_settings
-                      where key = 'sms_effective_date'), date '2026-12-03');
-  if (now() at time zone 'America/Edmonton')::date < v_eff then
-    return 'Text messaging starts on ' || to_char(v_eff, 'FMMonth FMDD, YYYY')
-        || '. Until then we only send email.';
-  end if;
-
-  if public.outbound_paused() then
-    return 'Outbound messages are paused while the site is under maintenance.';
-  end if;
-
-  select public.sms_e164(p.phone) into v_phone
-    from public.profiles p where p.id = p_user_id;
-
-  if not found then
-    return 'We could not find that account.';
-  end if;
-  if v_phone is null then
-    return 'There is no mobile number on this account.';
-  end if;
-
-  select * into v_c from public.sms_consent c where c.user_id = p_user_id;
-
-  if not found or v_c.opt_in_at is null then
-    return 'This account has not asked for text messages.';
-  end if;
-  if v_c.opt_out_at is not null and v_c.opt_out_at >= v_c.opt_in_at then
-    return 'This account has turned text messages off.';
-  end if;
-  if v_c.phone is distinct from v_phone then
-    return 'The mobile number on this account changed. Text messages need to be turned on '
-        || 'again for the new number.';
-  end if;
-  if coalesce(v_c.line_type, 'unknown') not in ('mobile', 'voip') then
-    return case coalesce(v_c.line_type, 'unknown')
-             when 'landline' then 'That number is a landline, so it cannot receive texts.'
-             else 'We have not yet checked whether that number can receive texts.'
-           end;
-  end if;
-
-  v_usage := public.sms_month_usage();
-  if (v_usage ->> 'at_cap')::boolean then
-    return 'This month''s text-message limit (' || (v_usage ->> 'cap')
-        || ') has been reached. Email is still going out as normal.';
-  end if;
-
-  return null;
-end;
-$function$;
-
--- sms_status()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
-create or replace function public.sms_status()
-returns jsonb
-language plpgsql
-stable security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_uid   uuid := auth.uid();
-  v_phone text;
-  v_c     record;
-begin
-  if v_uid is null then
-    return jsonb_build_object('signed_in', false, 'opted_in', false);
-  end if;
-
-  select public.sms_e164(p.phone) into v_phone from public.profiles p where p.id = v_uid;
-  select * into v_c from public.sms_consent c where c.user_id = v_uid;
-
-  return jsonb_build_object(
-    'signed_in',    true,
-    'has_phone',    v_phone is not null,
-    'phone',        v_phone,
-    'opted_in',     v_c.opt_in_at is not null
-                      and (v_c.opt_out_at is null or v_c.opt_out_at < v_c.opt_in_at),
-    'opt_in_at',    v_c.opt_in_at,
-    'stale_phone',  v_c.opt_in_at is not null and v_c.phone is distinct from v_phone,
-    'line_type',    v_c.line_type,
-    'blocked',      public.sms_send_allowed(v_uid, null)
-  );
-end;
-$function$;
-
--- sms_set_opt_in(p_opt_in boolean, p_surface text default 'settings')   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
-create or replace function public.sms_set_opt_in(p_opt_in boolean, p_surface text default 'settings')
-returns jsonb
-language plpgsql
-security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_uid   uuid := auth.uid();
-  v_phone text;
-begin
-  if v_uid is null then
-    raise exception 'Sign in to change your text message settings.';
-  end if;
-
-  select public.sms_e164(p.phone) into v_phone from public.profiles p where p.id = v_uid;
-
-  if p_opt_in and v_phone is null then
-    raise exception 'Add a mobile number to your profile first.';
-  end if;
-
-  if p_opt_in then
-    insert into public.sms_consent (user_id, phone, opt_in_at, opt_in_surface, updated_at)
-    values (v_uid, v_phone, now(), coalesce(nullif(btrim(p_surface), ''), 'unknown'), now())
-    on conflict (user_id) do update set
-      opt_in_at      = now(),
-      opt_in_surface = excluded.opt_in_surface,
-      -- A new number invalidates the lookup that belonged to the old one.
-      line_type      = case when sms_consent.phone is distinct from excluded.phone
-                            then null else sms_consent.line_type end,
-      line_type_at   = case when sms_consent.phone is distinct from excluded.phone
-                            then null else sms_consent.line_type_at end,
-      phone          = excluded.phone,
-      updated_at     = now();
-  else
-    -- Opting out with no row at all still records the refusal, so a later "did they ever
-    -- say no?" has an answer. coalesce on phone because there may be no number on file.
-    insert into public.sms_consent (user_id, phone, opt_out_at, opt_out_source, updated_at)
-    values (v_uid, coalesce(v_phone, 'unknown'), now(),
-            coalesce(nullif(btrim(p_surface), ''), 'settings'), now())
-    on conflict (user_id) do update set
-      opt_out_at     = now(),
-      opt_out_source = excluded.opt_out_source,
-      updated_at     = now();
-  end if;
-
-  return public.sms_status();
-end;
-$function$;
-
--- sms_record_opt_out(p_phone text, p_source text default 'stop_reply')   grants: {postgres=X/postgres,service_role=X/postgres}
-create or replace function public.sms_record_opt_out(p_phone text, p_source text default 'stop_reply')
-returns int
-language plpgsql
-security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_phone text := public.sms_e164(p_phone);
-  v_n     int  := 0;
-begin
-  if v_phone is null then return 0; end if;
-
-  with targets as (
-    select p.id from public.profiles p where public.sms_e164(p.phone) = v_phone
-  )
-  insert into public.sms_consent (user_id, phone, opt_out_at, opt_out_source, updated_at)
-  select t.id, v_phone, now(), coalesce(nullif(btrim(p_source), ''), 'stop_reply'), now()
-    from targets t
-  on conflict (user_id) do update set
-    opt_out_at     = now(),
-    opt_out_source = excluded.opt_out_source,
-    updated_at     = now();
-
-  get diagnostics v_n = row_count;
-  return v_n;
-end;
-$function$;
-
--- sms_record_line_type(p_phone text, p_line_type text)   grants: {postgres=X/postgres,service_role=X/postgres}
-create or replace function public.sms_record_line_type(p_phone text, p_line_type text)
-returns int
-language plpgsql
-security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_phone text := public.sms_e164(p_phone);
-  v_type  text := lower(coalesce(nullif(btrim(p_line_type), ''), 'unknown'));
-  v_n     int  := 0;
-begin
-  if v_phone is null then return 0; end if;
-  -- Normalise Twilio's vocabulary down to the four values the gate understands. Anything
-  -- unrecognised becomes 'unknown', which the gate refuses -- a new provider value must
-  -- never read as permission.
-  v_type := case
-    when v_type = 'mobile' then 'mobile'
-    when v_type in ('voip', 'fixedvoip', 'nonfixedvoip') then 'voip'
-    when v_type in ('landline', 'fixedline') then 'landline'
-    else 'unknown'
-  end;
-
-  update public.sms_consent c
-     set line_type = v_type, line_type_at = now(), updated_at = now()
-   where c.phone = v_phone;
-
-  get diagnostics v_n = row_count;
-  return v_n;
-end;
-$function$;
-
--- sms_log_write(p_user_id uuid, p_phone text, p_kind text, p_status text, p_reason text default null, p_job_id uuid default null, p_provider_sid text default null, p_segments int default 1, p_dedupe_key text default null)   grants: {postgres=X/postgres,service_role=X/postgres}
-create or replace function public.sms_log_write(
-  p_user_id    uuid,
-  p_phone      text,
-  p_kind       text,
-  p_status     text,
-  p_reason     text default null,
-  p_job_id     uuid default null,
-  p_provider_sid text default null,
-  p_segments   int  default 1,
-  p_dedupe_key text default null
-)
-returns bigint
-language plpgsql
-security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_id bigint;
-begin
-  insert into public.sms_log (user_id, phone, kind, job_id, status, reason,
-                              provider_sid, segments, dedupe_key)
-  values (p_user_id, coalesce(public.sms_e164(p_phone), coalesce(p_phone, 'unknown')),
-          coalesce(nullif(btrim(p_kind), ''), 'unknown'), p_job_id,
-          coalesce(nullif(btrim(p_status), ''), 'error'), p_reason,
-          p_provider_sid, greatest(1, coalesce(p_segments, 1)), p_dedupe_key)
-  on conflict (dedupe_key) where dedupe_key is not null and status = 'sent'
-  do nothing
-  returning id into v_id;
-
-  if v_id is not null and p_status = 'sent' then
-    begin
-      perform public.sms_volume_alert();
-    exception when others then
-      raise warning 'sms_volume_alert failed: %', sqlerrm;
-    end;
-  end if;
-
-  return v_id;
-end;
-$function$;
-
--- sms_volume_alert()   grants: {postgres=X/postgres,service_role=X/postgres}
-create or replace function public.sms_volume_alert()
-returns text
-language plpgsql
-security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare
-  v_u      jsonb := public.sms_month_usage();
-  v_sent   int   := (v_u ->> 'sent')::int;
-  v_cap    int   := (v_u ->> 'cap')::int;
-  v_month  text  := v_u ->> 'month';
-  v_level  text;
-  v_key    text;
-  v_title  text;
-  v_body   text;
-  v_admin  uuid;
-  v_break  text;
-begin
-  if v_cap <= 0 then return 'no cap'; end if;
-
-  if v_sent >= v_cap then
-    v_level := 'cap';
-  elsif v_sent >= (v_cap * 4) / 5 then
-    v_level := 'warn';
-  else
-    return 'under';
-  end if;
-
-  v_key := 'sms_volume:' || v_month || ':' || v_level;
-  if not ((public.alert_should_send(v_key, 60 * 24 * 40) ->> 'send')::boolean) then
-    return 'throttled';
-  end if;
-
-  select string_agg(kind || ': ' || n, E'\n' order by n desc) into v_break
-    from (select kind, count(*) as n
-            from public.sms_log
-           where status = 'sent'
-             and created_at >= date_trunc('month', (now() at time zone 'America/Edmonton'))
-                               at time zone 'America/Edmonton'
-           group by kind) k;
-
-  v_title := case when v_level = 'cap'
-    then 'Text messages STOPPED: monthly limit of ' || v_cap || ' reached'
-    else 'Text messages at ' || (v_u ->> 'pct') || '% of the monthly limit' end;
-
-  v_body :=
-    case when v_level = 'cap'
-      then 'Freddy Fix It has sent ' || v_sent || ' text messages in ' || v_month
-        || ', which is the whole monthly limit of ' || v_cap || '.' || E'\n\n'
-        || 'Texting has stopped for the rest of the month. Email is still going out as '
-        || 'normal, so nobody has missed anything important.'
-      else 'Freddy Fix It has sent ' || v_sent || ' of ' || v_cap
-        || ' text messages in ' || v_month || '.' || E'\n\n'
-        || 'Nothing has stopped. At ' || v_cap || ' texting pauses for the rest of the '
-        || 'month and email carries on by itself.'
-    end
-    || E'\n\nThis month so far, by type:\n' || coalesce(v_break, '(none)')
-    || E'\n\n'
-    || '----------------------------------------' || E'\n'
-    || 'COPY EVERYTHING BELOW THIS LINE AND PASTE IT TO CLAUDE' || E'\n'
-    || '----------------------------------------' || E'\n\n'
-    || 'Our SMS volume hit ' || (v_u ->> 'pct') || '% of the monthly cap ('
-    || v_sent || ' of ' || v_cap || ' in ' || v_month || '). Per-type breakdown:' || E'\n'
-    || coalesce(v_break, '(none)') || E'\n\n'
-    || 'Read docs/notifications-and-email.md and '
-    || 'supabase/migrations/20261119_sms_consent_and_caps.sql, then query sms_log for '
-    || 'this month and tell me, in plain English:' || E'\n'
-    || '1. Which message types are driving the volume, and roughly what each costs us.'
-    || E'\n'
-    || '2. Whether any of them duplicate an email we already send -- if a type sends both, '
-    || 'say which one I should drop.' || E'\n'
-    || '3. Whether this volume is real growth or a loop (the same person or job texted '
-    || 'more than once for the same thing).' || E'\n'
-    || '4. Only then: whether to raise platform_settings.sms_monthly_cap, and to what.'
-    || E'\n\n'
-    || 'Do not raise the cap before showing me the per-type breakdown and your answer to '
-    || 'number 3. If it is a loop, fix the loop instead of the cap.';
-
-  for v_admin in select id from public.profiles where role = 'admin' loop
-    perform public._notify(v_admin, 'sms_cap_alert', v_title, v_body, null);
-  end loop;
-
-  return 'alerted:' || v_level;
-end;
-$function$;
-
--- admin_sms_overview()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
-create or replace function public.admin_sms_overview()
-returns jsonb
-language plpgsql
-stable security definer
-set search_path to 'public', 'extensions', 'pg_temp'
-as $function$
-declare v_r jsonb;
-begin
-  if not public.is_admin() then
-    return jsonb_build_object('error', 'admin only');
-  end if;
-
-  select jsonb_build_object(
-    'usage',    public.sms_month_usage(),
-    'enabled',  coalesce((select (value #>> '{}')::boolean from public.platform_settings
-                           where key = 'sms_enabled'), false),
-    'starts',   (select value #>> '{}' from public.platform_settings
-                  where key = 'sms_effective_date'),
-    'opted_in', (select count(*) from public.sms_consent
-                  where opt_in_at is not null
-                    and (opt_out_at is null or opt_out_at < opt_in_at)),
-    'opted_out',(select count(*) from public.sms_consent
-                  where opt_out_at is not null
-                    and (opt_in_at is null or opt_out_at >= opt_in_at)),
-    'landlines',(select count(*) from public.sms_consent where line_type = 'landline'),
-    'unchecked',(select count(*) from public.sms_consent
-                  where opt_in_at is not null and line_type is null),
-    'recent',   coalesce((select jsonb_agg(r) from (
-                  select public.ff_local_ts(created_at) as at, kind, status, reason
-                    from public.sms_log order by created_at desc limit 50) r), '[]'::jsonb)
-  ) into v_r;
-
-  return v_r;
-end;
-$function$;
-
-
-
--- ============================================================================
--- ADDENDUM, hand-appended 2026-11-22. NOT produced by the snapshot query.
--- The SMS delivery-receipt and channel-arbitration half (migrations
--- 20261122_sms_delivery_tracking.sql, 20261122_sms_channel_arbitration.sql).
--- Hand-appended for the same reason as the 2026-11-19 block above: a full
--- regeneration does not fit through one context window. Every `grants:` line
--- below is the live `pg_proc.proacl`, read back 2026-11-22 AFTER applying, per
--- the rule that a grant block in a migration file is not evidence that it ran.
--- The next full snapshot run absorbs this block; delete it then.
--- ============================================================================
-
--- sms_record_delivery(p_provider_sid text, p_status text, p_reason text)
---   grants: {postgres=X/postgres,service_role=X/postgres}
--- The carrier's verdict, written to `delivery_status` and NEVER to `status`.
--- `status` means WHAT WE DID and is frozen at insert, because
--- sms_log_dedupe_key_uniq and sms_log_month_idx are both PARTIAL on
--- status='sent' -- mutating it to 'delivered' would silently drop the row out of
--- both, freeing the dedupe key for a second send of the same event and removing
--- the message from the monthly cap count. An unknown status normalises to
--- 'unknown' rather than being stored raw, and a terminal verdict is never
--- overwritten: Twilio can deliver callbacks out of order, so a late 'sent' must
--- not undo a 'delivered'.
-CREATE OR REPLACE FUNCTION public.sms_record_delivery(p_provider_sid text, p_status text, p_reason text DEFAULT NULL::text)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-declare
-  v_sid    text := nullif(btrim(coalesce(p_provider_sid, '')), '');
-  v_status text := lower(nullif(btrim(coalesce(p_status, '')), ''));
-  v_n      int  := 0;
-begin
-  if v_sid is null or v_status is null then return 0; end if;
-
-  if v_status not in ('accepted','queued','scheduled','sending','sent',
-                      'delivered','undelivered','failed','canceled','cancelled') then
-    v_status := 'unknown';
-  end if;
-
-  update public.sms_log l
-     set delivery_status = v_status,
-         delivery_at     = now(),
-         delivery_reason = nullif(btrim(coalesce(p_reason, '')), '')
-   where l.provider_sid = v_sid
-     and coalesce(l.delivery_status, '') not in ('delivered','undelivered','failed');
-
-  get diagnostics v_n = row_count;
-  return v_n;
-end;
-$function$;
-
--- push_live(p_user_id uuid)
---   grants: {postgres=X/postgres,service_role=X/postgres}
--- INERT TODAY, ON PURPOSE. The mobile app's `push_tokens` table does not exist
--- yet, so `to_regclass` returns null and every caller gets false -- nothing
--- changes until the mobile PR lands, at which point suppression starts working
--- with no edit here, in either merge order. EXECUTE rather than a static
--- reference for two reasons: a static reference would make the function
--- un-runnable today, and it would record a catalog dependency on a table another
--- repo owns. Landing it now is what avoids a repeat of the photo_rules_start()
--- three-copy problem, where the second repo had to remember to come back.
--- Not readable by `authenticated`: whether an arbitrary person has our app
--- installed is not a browser's business. sms_send_allowed() is SECURITY DEFINER,
--- so it still calls this fine.
-create or replace function public.push_live(p_user_id uuid)
-returns boolean
-language plpgsql
-stable
-security definer
-set search_path to 'public', 'pg_temp'
-as $function$
-declare
-  v_n int := 0;
-begin
-  if p_user_id is null then return false; end if;
-
-  if to_regclass('public.push_tokens') is null then return false; end if;
-
-  execute 'select count(*) from public.push_tokens '
-       || 'where user_id = $1 and disabled_at is null'
-    into v_n using p_user_id;
-
-  return coalesce(v_n, 0) > 0;
-end;
-$function$;
-
--- sms_kind_allowed(p_kind text)
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
--- An explicit whitelist, DEFAULT-DENY: an unknown kind, and a NULL kind, both
--- return FALSE. That direction is deliberate -- a text costs money, lands on a
--- device the person did not ask us to interrupt, and is the one channel a carrier
--- can penalise us for, so the failure we want is a missing text, never a surprise
--- one. (Contrast agent_kind_needs_harness, which returns TRUE for an unknown kind
--- because there the unsafe direction is invisible-unhandled. Same pattern; the
--- fail-safe direction is decided per case.)
--- NOT on the list, and each omission is load-bearing -- the reasoning is in
--- supabase/migrations/20261122_sms_channel_arbitration.sql, which is the place to
--- read before adding a kind. In short: job_in_field is lead flow, not a job in
--- progress, and at 141 rows would exhaust a shared 500/month cap in days; the
--- nudge and digest family would contradict the Privacy Policy's published "We do
--- not send marketing or promotional text messages"; the admin-facing alerts
--- include the SMS cap alert, which by text when the cap is the problem is a loop.
-create or replace function public.sms_kind_allowed(p_kind text)
-returns boolean
-language sql
-immutable
-as $function$
-  select lower(btrim(coalesce(p_kind, ''))) in (
-    -- Someone is coming to the house, or already on the way.
-    'on_my_way',
-    'visit_reminder',
-    'visit_tomorrow',
-    'visit_confirmed',
-    'visit_slot_released',
-    -- A time was proposed, moved or settled.
-    'schedule_proposed',
-    'schedule_confirmed',
-    'chat_time_proposed',
-    'chat_time_agreed',
-    -- The job is live and something is waiting on this person.
-    'bid_received',        -- estimates have landed; nothing proceeds until one is picked
-    'bid_accepted',        -- the contractor has won the work
-    'job_assigned',
-    'job_confirmed',
-    'contract_signature',  -- fail-closed gate: no money can move until this is signed
-    'estimate_owed',       -- a balance is owed
-    'completion_pending'   -- confirm, or the 3-day timer confirms for you
-  );
-$function$;
-
--- sms_send_allowed(p_user_id uuid, p_kind text)
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
---   (live proacl read back after applying: anon=false, authenticated=true --
---    `create or replace` PRESERVED the ACL that 20261119_sms_revoke_authenticated
---    set. A drop+create would have reset it to Supabase's anon+authenticated
---    defaults, which is the hole that migration existed to close.)
--- REPLACED 2026-11-22 to read `p_kind`, which had been a parameter since the
--- function was written and was never used. The two new branches sit after
--- outbound_paused() and BEFORE any per-user lookup -- policy before people, since
--- a kind that never texts should not cost a single row read and the refusal is
--- not something this person can change. Full 60-line header and the whitelist
--- rationale in 20261122_sms_channel_arbitration.sql; the body is 97 lines and is
--- not duplicated here. The invariant it adds:
---   EMAIL IS NEVER SUPPRESSED BY EITHER CHANNEL. Push and SMS are both ADDITIONS
---   to email, never replacements, so nothing in the arbitration can produce
---   silence. Do not "optimise" this by gating email on push -- that converts a
---   cosmetic duplicate into the absence class every real outage here has been.
-
--- platform_health_check()
---   grants: {postgres=X/postgres,service_role=X/postgres}
--- REPLACED 2026-11-22: 9 checks -> 10, adding `sms_delivering`, which is the only
--- check that can see a carrier filtering our traffic silently (Twilio reports a
--- dropped long-code A2P message as delivered at the API and ErrorCode 30007 on the
--- receipt). Self-clearing three ways, per the monitoring rule: SMS switched off is
--- green, a window with nothing sent is green, and one delivery receipt turns it
--- green again. Full body in 20261122_sms_delivery_tracking.sql.
-
--- =====================================================================================
--- ADDENDUM 2026-11-22 (b) -- shared pause predicate + the widened SMS kind list
--- Hand-appended, same reason as the addenda above: a full regeneration is ~600KB.
--- Source migration: supabase/migrations/20261122_notify_suppressed.sql
--- Every `grants:` line below was read from live pg_proc.proacl AFTER applying,
--- never transcribed from the migration.
--- =====================================================================================
-
--- notify_suppressed(p_type text) -> boolean          NEW 2026-11-22
---   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
---           (anon=true, authenticated=true, PUBLIC revoked -- one notch tighter than
---            outbound_paused(), which still carries the default PUBLIC grant. Nothing
---            legitimate calls it as PUBLIC; the two roles that exist are enough.)
---
--- THE ONE ANSWER to "is this event the kind of thing the pause is meant to silence?",
--- shared by SMS, push (freddy-fixit-mobile PLAN.md 5a, which was going to call it
--- `push_suppressed` and will adopt this name) and anything else that interrupts a
--- person. Owner decision 2026-11-22: a pause must NOT stop updates about work already
--- under way, only the broadcasts aimed at people who are not mid-job.
---
--- ⚠️ UNKNOWN AND NEW TYPES ARE NOT SUPPRESSED -- the opposite direction from
--- sms_kind_allowed, deliberately. This is a SUPPRESS list, so its failure mode is "a
--- broadcast went out during a pause": visible, recoverable, the owner's call. An allow
--- list here would fail as "every notification about a live job went silent the moment
--- someone added a type", which nobody would ever see. Adding a broadcast type means
--- adding it to this array in the same ship.
---
-CREATE OR REPLACE FUNCTION public.notify_suppressed(p_type text)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'extensions', 'pg_temp'
-AS $function$
-  -- `coalesce(..., false)`: a NULL type is NOT suppressed. `x = any(array[...])` is
-  -- NULL when x is NULL, and a NULL out of here would be read as false by one caller
-  -- and crash another, so it is settled once, here.
-  select public.outbound_paused()
-     and coalesce(lower(btrim(p_type)) = any (array[
-           'job_in_field',
-           'job_still_open',
-           'job_reopened',
-           'seasonal',
-           'vetting_reminder',
-           'contractor_guide'
-         ]), false);
-$function$;
-
--- sms_kind_allowed(p_kind text) -> boolean           REPLACED 2026-11-22 (16 -> 32 kinds)
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
---           (anon=false. `create or replace` preserved it again.)
---
--- The first sixteen kinds missed three whole categories the owner had named -- price
--- changes, disputes and chat -- and the miss was invisible because the sweep that built
--- the list was `select distinct type from notifications`, which cannot see an emitter
--- that has never fired. The 2026-11-22 sweep read pg_proc.prosrc for notify_user(...)
--- literals and grepped `p_type: "..."` across supabase/functions as well, and turned up
--- 24 types with zero rows. GENERALISE IT: a type list built from the data is a list of
--- what has happened, not of what the code can do.
---
--- Full body with every exclusion and its reason in 20261122_notify_suppressed.sql.
--- Added: reschedule_requested, walkthrough_proposed, walkthrough_approved, balance_owed,
--- balance_paid, balance_autopaid, balance_autopay_failed, milestone_funded,
--- milestone_released, prepay_funded, prepay_released, price_change_waiting,
--- price_change_approved, dispute_resolved, chat_message, bid_message.
--- The milestone/prepay family is in FOR SYMMETRY with balance_*: excluding it would make
--- an escrowed job behave silently differently from a normal one, which is the
--- asymmetric-guard shape CLAUDE.md says to grep for rather than introduce.
--- Still refused on purpose, each with its reason in the body: job_in_field (lead flow,
--- 141 rows, reads promotional to a carrier), job_reopened (the owner classed it as a
--- broadcast above), the nudge/digest family (we publish "we do not send marketing or
--- promotional text messages"), recurring_due/recurring_generated (between jobs, not
--- during one), admin alerts, photo_request, request_received, application_approved,
--- review_received, rehire_request, account_login_fixed, bid_declined.
--- Probe, rolled back: 186 of the 445 live `notifications` rows are now textable kinds.
-
--- sms_account_blocked(p_user_id uuid) -> text        NEW 2026-11-22
---   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
---
--- The per-account half of sms_send_allowed, split out to FIX A BUG the previous addendum
--- introduced. sms_status() fills its `blocked` field with sms_send_allowed(uid, null),
--- and 20261122_sms_channel_arbitration.sql taught that function to refuse a NULL kind --
--- so `blocked` came back "This kind of update is not sent by text" for EVERY account,
--- including a correctly opted-in one. A settings toggle explaining itself with a reason
--- that has nothing to do with the account is the "explanatory note keyed on the wrong
--- predicate" rule, reached from a direction nothing was watching: the gate was right,
--- the status read was wrong, and they were the same function.
--- ⚠️ NOT granted to `authenticated`, deliberately: its reasons name account facts
--- ("there is no mobile number on this account"), so a direct call would answer whether
--- an arbitrary uuid has a phone on file. It is reached only from inside sms_send_allowed
--- and sms_status, which are SECURITY DEFINER and guard first. Body in the migration.
-
--- sms_send_allowed(p_user_id uuid, p_kind text) -> text    REPLACED 2026-11-22 (b)
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
--- Now 40 lines instead of 97: authz -> NULL user -> kind gate -> notify_suppressed ->
--- sms_account_blocked. The flat outbound_paused() call is GONE, replaced by the shared
--- predicate.
---   ⚠️ CONSEQUENCE, RECORDED ON PURPOSE: none of the 32 kinds sms_kind_allowed permits
---   appear on notify_suppressed's six-type broadcast list, so that branch CANNOT FIRE
---   TODAY and `set_platform_mode('paused')` no longer stops a single text. That is
---   exactly what the owner asked for -- a pause must not silence work already under way
---   -- and `platform_settings.sms_enabled = false` remains the kill switch. The call
---   stays rather than being deleted as dead code so that the day a broadcast kind joins
---   the SMS list, the pause covers it with no further change. Do not "simplify" it away.
-
--- sms_status() -> jsonb                              REPLACED 2026-11-22 (b)
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
--- Signature and every returned field unchanged -- `signed_in, has_phone, phone,
--- opted_in, opt_in_at, stale_phone, line_type, blocked`. Only `blocked`'s source moved,
--- from sms_send_allowed(uid, null) to sms_account_blocked(uid).
--- ⚠️ THIS AND sms_set_opt_in(p_opt_in boolean, p_surface text DEFAULT 'settings') ARE
--- FROZEN (owner, 2026-11-22): a shipped mobile app calls them for weeks, so a new
--- parameter needs a DEFAULT and no argument or returned field is ever renamed.
-
-
--- ============================================================================
--- ADDENDUM, hand-appended 2026-12-02. NOT produced by the snapshot query.
--- Migrations 20261202_sms_line_type_by_delivery.sql and
--- 20261202b_sms_line_type_fix_default_grants.sql. Same method and same reason as
--- the two blocks above: a full regeneration pulls ~500KB through the assistant's
--- context. Every `grants:` line is the live `pg_proc.proacl`, read back AFTER
--- applying BOTH migrations, and the bodies below are `pg_get_functiondef()`
--- output, not the migration text. The next full snapshot run absorbs this block.
---
--- ⚠️ WHY THERE IS A SECOND MIGRATION, AND THE RULE IT ADDS. The first one ended
--- every section with the block CLAUDE.md prescribes --
---   revoke all on function ... from public;  grant execute ... to service_role;
--- -- and reading pg_proc.proacl straight afterwards showed it had removed
--- NOTHING: `{postgres=X,anon=X,authenticated=X,service_role=X}`. Two correct
--- rules compose badly. `drop function` + `create` RESETS the ACL, and what it
--- resets to on a Supabase project is the default grant to `anon` and
--- `authenticated` issued as THEIR OWN entries, not as PUBLIC; `revoke ... from
--- public` only ever strips the PUBLIC entry, so against `anon=X/postgres` it is
--- a silent no-op with no error, no rows and no warning. GENERALISE IT: `revoke
--- from public` fixes the PUBLIC default, the commoner case here is the per-role
--- default, and the only way to tell which you have is
--- has_function_privilege('anon', oid, 'execute').
--- ============================================================================
-
--- THE LINE TYPE IS NOW LEARNED BY SENDING, NOT BY ASKING.
--- Twilio Lookup cannot answer for a Canadian number on this account: it returns
--- HTTP 200 with `valid: true` and `line_type_intelligence: {type: null,
--- error_code: 60601}` -- "Authorization required for Canada lookups" -- because
--- carrier data here sits behind a paid CLNPC contract. Every customer of a
--- Calgary marketplace has a Canadian number, so the old self-heal in `send-sms`
--- spent a paid Lookup on the commonest refusal and could never clear it, and the
--- failure was INSIDE a 200 so nothing logged it. The replacement sends ONE
--- verification text per number and reads the carrier's delivery receipt.
-
--- sms_kind_allowed(p_kind text) -> boolean           REPLACED 2026-12-02 (32 -> 33 kinds)
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
--- Adds 'sms_verify' as the first entry. It is the only kind that exists to
--- establish whether the channel works at all, so it is listed first rather than
--- alphabetically, where a reader scanning the whitelist meets it before the
--- product kinds.
-
--- sms_account_blocked(p_user_id uuid, p_ignore_line_type boolean) -> text
---   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
--- DROP then CREATE, because adding a parameter to the live one-arg signature
--- would have left both in the catalog and PostgREST would hit overload
--- ambiguity. The drop is also what reset the ACL -- see the warning at the top of
--- this block. The line-type branch now splits in two: `landline` is a PROVED
--- refusal with no bypass, and `unknown` is refused only when
--- p_ignore_line_type is false. The verification text is the one message that
--- passes it, which is also why there is no recursion -- an `sms_verify` send can
--- never return the "we have not yet checked" string that triggers a kick.
-CREATE OR REPLACE FUNCTION public.sms_account_blocked(p_user_id uuid, p_ignore_line_type boolean DEFAULT false)
- RETURNS text
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'extensions', 'pg_temp'
-AS $function$
-declare
-  v_enabled boolean;
-  v_eff     date;
-  v_phone   text;
-  v_c       record;
-  v_usage   jsonb;
-begin
-  -- No authz of its own: service_role and postgres only (see the grants at the
-  -- bottom), reached otherwise only from inside `sms_send_allowed` and
-  -- `sms_status`, which each guard first. Granting it to `authenticated` would
-  -- let anyone ask whether an arbitrary uuid has a mobile number on file.
-  if p_user_id is null then
-    return 'Could not work out which account this is.';
-  end if;
-
-  v_enabled := coalesce((select (value #>> '{}')::boolean from public.platform_settings
-                          where key = 'sms_enabled'), false);
-  if not v_enabled then
-    return 'Text messaging is not switched on yet.';
-  end if;
-
-  v_eff := coalesce((select (value #>> '{}')::date from public.platform_settings
-                      where key = 'sms_effective_date'), date '2026-12-03');
-  if (now() at time zone 'America/Edmonton')::date < v_eff then
-    return 'Text messaging starts on ' || to_char(v_eff, 'FMMonth FMDD, YYYY')
-        || '. Until then we only send email.';
-  end if;
-
-  -- One event, one interrupting channel. Push wins where it exists; email goes
-  -- out either way, so this can never produce silence.
-  if public.push_live(p_user_id) then
-    return 'The app will push this instead, so no text is sent.';
-  end if;
-
-  select public.sms_e164(p.phone) into v_phone
-    from public.profiles p where p.id = p_user_id;
-
-  if not found then
-    return 'We could not find that account.';
-  end if;
-  if v_phone is null then
-    return 'There is no mobile number on this account.';
-  end if;
-
-  select * into v_c from public.sms_consent c where c.user_id = p_user_id;
-
-  if not found or v_c.opt_in_at is null then
-    return 'This account has not asked for text messages.';
-  end if;
-  if v_c.opt_out_at is not null and v_c.opt_out_at >= v_c.opt_in_at then
-    return 'This account has turned text messages off.';
-  end if;
-  if v_c.phone is distinct from v_phone then
-    return 'The mobile number on this account changed. Text messages need to be turned on '
-        || 'again for the new number.';
-  end if;
-  if coalesce(v_c.line_type, 'unknown') not in ('mobile', 'voip') then
-    -- Proved unable to receive texts. No bypass: we already know the answer.
-    if v_c.line_type = 'landline' then
-      return 'That number is a landline, so it cannot receive texts.';
-    end if;
-    -- Not yet known. The verification text is the ONE message allowed through
-    -- here, because it is the only thing that can turn this into a known answer.
-    if not p_ignore_line_type then
-      return 'We have not yet checked whether that number can receive texts.';
-    end if;
-  end if;
-
-  v_usage := public.sms_month_usage();
-  if (v_usage ->> 'at_cap')::boolean then
-    return 'This month''s text-message limit (' || (v_usage ->> 'cap')
-        || ') has been reached. Email is still going out as normal.';
-  end if;
-
-  return null;
-end;
-$function$;
-
--- sms_send_allowed(p_user_id uuid, p_kind text) -> text    REPLACED 2026-12-02
---   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
--- ⚠️ THE GRANTS CHANGED. It used to be callable by `authenticated`; the 20261202b
--- migration revoked that, because nothing under src/ has ever called it (the
--- opt-in UI uses sms_status / sms_set_opt_in) and its reasons name account facts.
--- Gains one branch: for kind='sms_verify' it calls sms_account_blocked with
--- p_ignore_line_type := true and then enforces ONE VERIFY PER NUMBER EVER, keyed
--- on the phone and status='sent'. Keyed on the phone rather than the account on
--- purpose -- the thing being learned is a property of the number, and a second
--- account on the same handset must not pay for a second text. That cap is also
--- what makes the kick safe: a storm of refused notifications cannot become a
--- storm of verification texts. Body in the migration.
-
--- sms_record_delivery(p_provider_sid text, p_status text, p_reason text) -> integer
---   grants: {postgres=X/postgres,service_role=X/postgres}
--- REPLACED 2026-12-02 to learn the line type from the first FINAL receipt on an
--- sms_verify message: 'delivered' -> mobile, and 'undelivered'/'failed' carrying
--- 21614 or 30006 -> landline. ANYTHING ELSE LEAVES IT NULL AND DOES NOT RETRY --
--- 30007 (carrier filtering) and 30003 (unreachable) both happen to real mobiles,
--- so guessing from them would permanently blacklist a working number. The digit
--- test is boundary-anchored, so '306006' cannot match 30006. The write sits in
--- its own `begin ... exception` block: a cosmetic line-type write must never take
--- down the delivery record that is the whole point of the function. `status` is
--- still never touched -- sms_log_dedupe_key_uniq and sms_log_month_idx are both
--- PARTIAL on status='sent'. Body in the migration.
-
--- sms_kick_verify(p_user_id uuid) -> void            NEW 2026-12-02
---   grants: {postgres=X/postgres,service_role=X/postgres}  (anon=false, authenticated=false)
--- ⚠️ IT HAS NO GUARD OF ITS OWN, BY DESIGN -- "service_role only" is the whole
--- justification, so the ACL IS the authz. It shipped anon-executable because of
--- the revoke-from-public no-op described at the top of this block; with
--- sms_enabled still false that was harmless, and the switch was due to flip the
--- next day. Anyone holding the public anon key out of the JS bundle could have
--- fired a verification text at any uuid they could guess. Fixed by 20261202b.
-CREATE OR REPLACE FUNCTION public.sms_kick_verify(p_user_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'extensions', 'pg_temp'
-AS $function$
-begin
-  if p_user_id is null then return; end if;
-
-  perform net.http_post(
-    url := 'https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-sms',
-    headers := jsonb_build_object(
-      'Content-Type','application/json',
-      'Authorization','Bearer <ANON_KEY>',
-      'x-ff-internal', coalesce(public.issue_internal_token('edge-internal'), '')),
-    body := jsonb_build_object(
-      'user_id', p_user_id::text,
-      'kind',    'sms_verify',
-      -- The first text we ever send a person, so `send-sms` appends
-      -- " Reply STOP to opt out." to it. That makes this message both the
-      -- line-type check and the compliance confirmation, which is why it says
-      -- what we will and will not use the channel for.
-      'body',    'Freddy Fix It: job texts are on. We''ll only text about your own '
-                 || 'jobs - visits, estimates and payments. No marketing.'),
-    -- pg_net defaults to 5s and send-sms makes two round trips to Twilio.
-    timeout_milliseconds := 20000
-  );
-exception when others then
-  -- A failed kick must never be allowed to cost someone their consent row,
-  -- which is the only durable half of this.
-  raise warning 'sms_kick_verify failed for %: %', p_user_id, sqlerrm;
-end;
-$function$;
-
--- sms_set_opt_in(p_opt_in boolean, p_surface text) -> jsonb   REPLACED 2026-12-02
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
--- SIGNATURE UNCHANGED -- it is one of the two FROZEN functions (see the
--- 2026-11-22 (b) note above), so `create or replace`, which is also why its ACL
--- survived. On a successful opt-in for a number whose line type is unknown it
--- now calls sms_kick_verify, inside its own exception block: the consent row is
--- the durable half and a Twilio outage must not cost it. Body in the migration.
-
--- sms_status() -> jsonb                              UNCHANGED 2026-12-02
---   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
--- Listed only to record that 20261202b re-issued its grant and
--- sms_set_opt_in's. Both are called by the browser and must keep
--- `authenticated`; the three above must not have it.

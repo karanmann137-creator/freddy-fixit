@@ -1,20 +1,9 @@
--- GENERATED from the live database on 2026-11-12. Do not edit by hand and do not apply.
+-- GENERATED from the live database on 2026-12-02. Do not edit by hand and do not apply.
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
--- ⚠️ HAND-PATCHED 2026-11-20 for 20261120_document_expiry_dates.sql only:
---    contractors.insurance_expiry_date / .wcb_issued_date, and the expiry test added
---    to get_contractor_directory() / get_contractor_profile(). A full regenerate pulls
---    ~500KB through the assistant's context, so these two deltas were applied by hand
---    and verified against the live database. Everything else is the 2026-11-12 dump.
--- HAND-PATCHED 2026-11-16: the four terms-acceptance functions (accept_terms,
--- admin_terms_tail, current_terms_version, terms_status) and the
--- terms_acceptances table were inserted by hand, in the generator's exact
--- format and at their generated sort positions, because the full snapshot
--- query's result is far too large to pass through an assistant context.
--- Everything else is generator output. Regenerate to normalise.
 
--- 57 tables in schema public
+-- 60 tables in schema public
 
 -- table admin_audit_log   (RLS on)
 --   id  bigint  not null  default nextval('admin_audit_log_id_seq'::regclass)
@@ -674,10 +663,51 @@
 --   detail  text
 --   sent_at  timestamp with time zone  not null  default now()
 
+-- table sms_consent   (RLS on)
+--   user_id  uuid  not null
+--   phone  text  not null
+--   opt_in_at  timestamp with time zone
+--   opt_in_surface  text
+--   opt_out_at  timestamp with time zone
+--   opt_out_source  text
+--   line_type  text
+--   line_type_at  timestamp with time zone
+--   updated_at  timestamp with time zone  not null  default now()
+
+-- table sms_log   (RLS on)
+--   id  bigint  not null  default nextval('sms_log_id_seq'::regclass)
+--   user_id  uuid
+--   phone  text  not null
+--   kind  text  not null
+--   job_id  uuid
+--   status  text  not null
+--   reason  text
+--   provider_sid  text
+--   segments  integer  not null  default 1
+--   dedupe_key  text
+--   created_at  timestamp with time zone  not null  default now()
+--   delivery_status  text
+--   delivery_at  timestamp with time zone
+--   delivery_reason  text
+
 -- table social_bot_config   (RLS on)
 --   key  text  not null
 --   value  text  not null
 --   updated_at  timestamp with time zone  not null  default now()
+
+-- table social_cards   (RLS on)
+--   id  uuid  not null  default gen_random_uuid()
+--   created_at  timestamp with time zone  not null  default now()
+--   kicker  text  not null
+--   headline  text  not null
+--   body  text  not null  default ''::text
+--   caption  text
+--   topic  text
+--   audience  text
+--   utm_content  text
+--   networks  ARRAY _text
+--   scheduled_for  timestamp with time zone
+--   notes  text
 
 -- table social_conversations   (RLS on)
 --   id  uuid  not null  default gen_random_uuid()
@@ -903,7 +933,17 @@
 --   service_pricing.service_pricing_pkey: PRIMARY KEY (service)
 --   service_specialty_map.service_specialty_map_pkey: PRIMARY KEY (service)
 --   signup_rescue_log.signup_rescue_log_pkey: PRIMARY KEY (id)
+--   sms_consent.sms_consent_pkey: PRIMARY KEY (user_id)
+--   sms_consent.sms_consent_user_id_fkey: FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE
+--   sms_log.sms_log_pkey: PRIMARY KEY (id)
+--   sms_log.sms_log_user_id_fkey: FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE SET NULL
 --   social_bot_config.social_bot_config_pkey: PRIMARY KEY (key)
+--   social_cards.social_cards_audience_check: CHECK ((audience = ANY (ARRAY['customer'::text, 'contractor'::text])))
+--   social_cards.social_cards_body_check: CHECK ((char_length(body) <= 420))
+--   social_cards.social_cards_headline_check: CHECK ((char_length(headline) <= 110))
+--   social_cards.social_cards_kicker_check: CHECK ((char_length(kicker) <= 34))
+--   social_cards.social_cards_pkey: PRIMARY KEY (id)
+--   social_cards.social_cards_utm_content_key: UNIQUE (utm_content)
 --   social_conversations.social_conversations_channel_check: CHECK ((channel = ANY (ARRAY['fb'::text, 'ig'::text, 'reddit'::text])))
 --   social_conversations.social_conversations_channel_external_user_id_key: UNIQUE (channel, external_user_id)
 --   social_conversations.social_conversations_created_request_id_fkey: FOREIGN KEY (created_request_id) REFERENCES client_requests(id) ON DELETE SET NULL
@@ -1068,7 +1108,16 @@ CREATE UNIQUE INDEX service_pricing_pkey ON public.service_pricing USING btree (
 CREATE UNIQUE INDEX service_specialty_map_pkey ON public.service_specialty_map USING btree (service);
 CREATE UNIQUE INDEX signup_rescue_log_pkey ON public.signup_rescue_log USING btree (id);
 CREATE INDEX signup_rescue_log_user_idx ON public.signup_rescue_log USING btree (user_id, sent_at DESC);
+CREATE INDEX sms_consent_phone_idx ON public.sms_consent USING btree (phone);
+CREATE UNIQUE INDEX sms_consent_pkey ON public.sms_consent USING btree (user_id);
+CREATE UNIQUE INDEX sms_log_dedupe_key_uniq ON public.sms_log USING btree (dedupe_key) WHERE ((dedupe_key IS NOT NULL) AND (status = 'sent'::text));
+CREATE INDEX sms_log_month_idx ON public.sms_log USING btree (created_at DESC) WHERE (status = 'sent'::text);
+CREATE UNIQUE INDEX sms_log_pkey ON public.sms_log USING btree (id);
+CREATE INDEX sms_log_provider_sid_idx ON public.sms_log USING btree (provider_sid) WHERE (provider_sid IS NOT NULL);
+CREATE INDEX sms_log_user_idx ON public.sms_log USING btree (user_id, created_at DESC);
 CREATE UNIQUE INDEX social_bot_config_pkey ON public.social_bot_config USING btree (key);
+CREATE UNIQUE INDEX social_cards_pkey ON public.social_cards USING btree (id);
+CREATE UNIQUE INDEX social_cards_utm_content_key ON public.social_cards USING btree (utm_content);
 CREATE UNIQUE INDEX social_conversations_channel_external_user_id_key ON public.social_conversations USING btree (channel, external_user_id);
 CREATE UNIQUE INDEX social_conversations_pkey ON public.social_conversations USING btree (id);
 CREATE UNIQUE INDEX social_leads_pkey ON public.social_leads USING btree (id);
@@ -1432,6 +1481,15 @@ UNION
 --   service_specialty_map / service_specialty_map_read [SELECT] roles={public}
 --     using: true
 --     check: None
+--   sms_consent / Users read own sms consent [SELECT] roles={public}
+--     using: ((auth.uid() = user_id) OR is_admin())
+--     check: None
+--   sms_log / Admins read sms log [SELECT] roles={public}
+--     using: is_admin()
+--     check: None
+--   social_cards / social_cards_public_read [SELECT] roles={anon,authenticated}
+--     using: true
+--     check: None
 --   social_conversations / social_conversations_admin [SELECT] roles={authenticated}
 --     using: ( SELECT is_admin() AS is_admin)
 --     check: None
@@ -1485,7 +1543,7 @@ CREATE TRIGGER jobs_void_contract_on_price_change AFTER UPDATE ON public.jobs FO
 CREATE TRIGGER trg_jobs_notify_client AFTER UPDATE ON public.jobs FOR EACH ROW EXECUTE FUNCTION trg_jobs_notify_client();
 CREATE TRIGGER messages_chat_guard BEFORE INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION chat_guard();
 CREATE TRIGGER notify_new_message AFTER INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION notify_new_message();
-CREATE TRIGGER "send-notification-email" AFTER INSERT ON public.notifications FOR EACH ROW WHEN (((new.type = 'health_alert'::text) OR (NOT outbound_paused()))) EXECUTE FUNCTION supabase_functions.http_request('https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-notification', 'POST', '{"Content-type":"application/json"}', '{}', '5000');
+CREATE TRIGGER "send-notification-email" AFTER INSERT ON public.notifications FOR EACH ROW WHEN (((new.type = ANY (ARRAY['health_alert'::text, 'sms_cap_alert'::text])) OR (NOT outbound_paused()))) EXECUTE FUNCTION supabase_functions.http_request('https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-notification', 'POST', '{"Content-type":"application/json"}', '{}', '5000');
 CREATE TRIGGER client_welcome_email AFTER INSERT ON public.profiles FOR EACH ROW WHEN ((new.role = 'client'::text)) EXECUTE FUNCTION send_client_welcome();
 CREATE TRIGGER trg_assign_referral_code BEFORE INSERT ON public.profiles FOR EACH ROW EXECUTE FUNCTION assign_referral_code();
 CREATE TRIGGER trg_prevent_role_escalation BEFORE INSERT OR UPDATE ON public.profiles FOR EACH ROW EXECUTE FUNCTION prevent_role_escalation();
@@ -1522,99 +1580,3 @@ CREATE TRIGGER ui_dismissals_cap_guard BEFORE INSERT ON public.ui_dismissals FOR
 --   visit-reminders  [*/10 * * * *]  active=True  select public.kick_visit_reminders();
 
 -- views
-
-
--- ============================================================================
--- ADDENDUM, hand-appended 2026-11-19. NOT produced by the snapshot query.
--- See the matching note at the end of functions.sql for why this was appended by
--- hand rather than regenerated. The next full snapshot run absorbs it.
--- ============================================================================
-
--- table sms_consent   (RLS on)
---   user_id  uuid  not null
---   phone  text  not null
---   opt_in_at  timestamp with time zone
---   opt_in_surface  text
---   opt_out_at  timestamp with time zone
---   opt_out_source  text
---   line_type  text
---   line_type_at  timestamp with time zone
---   updated_at  timestamp with time zone  not null  default now()
-
--- table sms_log   (RLS on)
---   id  bigint  not null  default nextval('sms_log_id_seq'::regclass)
---   user_id  uuid
---   phone  text  not null
---   kind  text  not null
---   job_id  uuid
---   status  text  not null
---   reason  text
---   provider_sid  text
---   segments  integer  not null  default 1
---   dedupe_key  text
---   created_at  timestamp with time zone  not null  default now()
-
--- constraints
---   sms_consent.sms_consent_pkey: PRIMARY KEY (user_id)
---   sms_consent.sms_consent_user_id_fkey: FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE
---   sms_log.sms_log_pkey: PRIMARY KEY (id)
---   sms_log.sms_log_user_id_fkey: FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE SET NULL
-
--- indexes
-CREATE UNIQUE INDEX sms_consent_pkey ON public.sms_consent USING btree (user_id);
-CREATE INDEX sms_consent_phone_idx ON public.sms_consent USING btree (phone);
-CREATE UNIQUE INDEX sms_log_pkey ON public.sms_log USING btree (id);
-CREATE UNIQUE INDEX sms_log_dedupe_key_uniq ON public.sms_log USING btree (dedupe_key) WHERE ((dedupe_key IS NOT NULL) AND (status = 'sent'::text));
-CREATE INDEX sms_log_month_idx ON public.sms_log USING btree (created_at DESC) WHERE (status = 'sent'::text);
-CREATE INDEX sms_log_user_idx ON public.sms_log USING btree (user_id, created_at DESC);
-
--- policies
---   sms_consent / Users read own sms consent [SELECT] roles={public}
---     using: ((auth.uid() = user_id) OR is_admin())
---     check: null
---   sms_log / Admins read sms log [SELECT] roles={public}
---     using: is_admin()
---     check: null
--- NOTE: neither table has an INSERT/UPDATE/DELETE policy, deliberately -- the only
--- write paths are the SECURITY DEFINER functions. Same pattern as terms_acceptances
--- and admin_audit_log.
-
--- triggers
--- send-notification-email on public.notifications was recreated to add
--- 'sms_cap_alert' to the types that survive outbound_paused(); see
--- supabase/migrations/20261119_sms_cap_alert_survives_pause.sql for the full def.
-
--- cron jobs
---   (none added; the SMS half registers no cron)
-
-
--- ============================================================================
--- ADDENDUM, hand-appended 2026-11-22. NOT produced by the snapshot query.
--- Delivery receipts and channel arbitration. Read live from pg_catalog after
--- applying 20261122_sms_delivery_tracking.sql and
--- 20261122_sms_channel_arbitration.sql, not transcribed from the migrations.
--- ============================================================================
-
--- table sms_log  -- THREE COLUMNS ADDED, and the reason they are new columns
--- rather than a mutation of `status` is the whole design:
---   delivery_status  text                      -- the CARRIER's verdict
---   delivery_at      timestamp with time zone
---   delivery_reason  text                      -- Twilio ErrorCode + message
---
--- ⚠️ `status` MEANS WHAT WE DID AND IS FROZEN AT INSERT. Both indexes below are
--- PARTIAL on status='sent', so the obvious implementation of a status callback
--- (update sms_log set status='delivered') would silently drop the row out of
--- BOTH: it frees the dedupe key for a second send of the same event, and it
--- removes the message from the monthly cap count. Neither failure throws, and
--- the symptom of the second one is an overrun bill.
---   sms_log_dedupe_key_uniq  UNIQUE (dedupe_key) WHERE dedupe_key IS NOT NULL AND status='sent'
---   sms_log_month_idx        (created_at DESC)   WHERE status='sent'
-
--- indexes
-CREATE INDEX sms_log_provider_sid_idx ON public.sms_log USING btree (provider_sid) WHERE (provider_sid IS NOT NULL);
-
--- platform_settings
---   sms_from_number  seeded as '""'::jsonb -- an EMPTY string, deliberately. The
---     owner sets it by hand after buying the number. send-sms reports a blank
---     from-number as a named 503, never as "no consent", so the one manual step
---     left cannot be mistaken for a consent problem.

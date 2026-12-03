@@ -277,10 +277,10 @@ def check_style_guards():
 SEARCH_ROOTS = ["src", "supabase/functions", "public", "index.html", "package.json", "vercel.json"]
 
 
-def _grep(needle, skip_paths):
+def _grep(needle, skip_paths, roots=None):
     """Return files (outside skip_paths) containing needle."""
     hits = []
-    for root in SEARCH_ROOTS:
+    for root in (roots or SEARCH_ROOTS):
         full = os.path.join(REPO, root)
         if os.path.isfile(full):
             candidates = [full]
@@ -344,6 +344,40 @@ def check_deletions(to_delete):
             die("%s does not exist -- nothing to delete. Check the path." % p)
 
         stem = os.path.splitext(os.path.basename(p))[0]
+        # THIRD KIND OF FILE (2026-12-02). An edge function's identity is its
+        # DIRECTORY -- the slug Supabase deploys and that every caller invokes --
+        # never its filename, because all 55 of them are called index.ts. Taking
+        # the stem here greps for "/index", which matches a path in a prose
+        # comment, a vercel.json rewrite and another function's own header, so
+        # the gate refused the deletion of agent-draft-lead with four confident
+        # false positives and would refuse EVERY edge-function deletion the same
+        # way. That is the "cries wolf" failure the comment below warns about,
+        # reached from a direction it didn't anticipate. Needle on the slug.
+        slug = re.match(r"^supabase/functions/([^/]+)/index\.[tj]sx?$", p)
+        if slug:
+            stem = slug.group(1)
+            # AND THE CALLER MAY NOT BE IN THE TREE AT ALL. Most edge functions
+            # here are kicked by Postgres (net.http_post to /functions/v1/<slug>)
+            # or by pg_cron, so SEARCH_ROOTS holds no evidence either way --
+            # needling the slug alone reported "nothing references it" for
+            # dispatch-job, which three live callers kick. The old "/index"
+            # needle only ever refused that by accident. supabase/schema/ is the
+            # generated snapshot of what production actually runs, so it is the
+            # one place in the repo that can answer for a DB-side caller.
+            # Migrations are deliberately NOT searched: they are an append-only
+            # record of the past, so a function retired today stays named in the
+            # migration that created it forever, and that would refuse every
+            # edge-function deletion permanently. The gate is therefore only as
+            # fresh as the snapshot -- which the standing rule already requires
+            # be regenerated in the same ship as any DB change.
+            db_refs = sorted(set(_grep(stem, skip, roots=["supabase/schema"])))
+            if db_refs:
+                die("%s is still called from the database:\n    %s\n"
+                    "  supabase/schema/ is the snapshot of what production runs, so a\n"
+                    "  hit here means a live Postgres function or cron job posts to\n"
+                    "  /functions/v1/%s. Removing the function would make that caller\n"
+                    "  fail silently -- a net.http_post failure is not an error anyone\n"
+                    "  sees. Retire the caller first." % (p, "\n    ".join(db_refs), stem))
         twin = _public_twin(p)
         # The import specifier: "./Foo", "../lib/Foo", "@/components/Foo".
         refs = _grep('"' + stem, skip) + _grep("'" + stem, skip)
