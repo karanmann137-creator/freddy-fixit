@@ -27,7 +27,28 @@
 //   - a host that differs from the one configured in the Twilio console
 // So when verification fails the log says WHICH url string we hashed. Without
 // that, a signature failure is indistinguishable from a wrong auth token and
-// the debugging is guesswork.
+// the debugging is guesswork. That log line is the only reason the fault below
+// took minutes instead of days, which is the whole argument for printing it.
+//
+// ⚠️ THE GATEWAY IS ITSELF THE REWRITE THE COMMENT ABOVE WARNS ABOUT (2026-12-02).
+// Twilio POSTs to `https://<ref>.supabase.co/functions/v1/sms-webhook` and signs
+// THAT string. Inside the Deno runtime, `new URL(req.url).pathname` is
+// `/sms-webhook` — the `/functions/v1` prefix has already been stripped by the
+// edge gateway before our code sees the request. So the obvious one-liner hashes
+// a URL Twilio never signed and EVERY callback 403s.
+//
+// The failure mode is the nastiest shape on this platform: an ABSENCE. Sending
+// works, Twilio accepts the message, `sms_log.status='sent'`, the person's phone
+// buzzes — and `delivery_status` stays NULL forever, so the line type is never
+// learned, `sms_delivering` (health check 10) can never go green off real
+// traffic, and a carrier filter (30007) becomes invisible again. Nothing errors.
+// The first live verification text on this project hit exactly this.
+//
+// So we hash a CANDIDATE LIST: the path as received, and the path with the
+// prefix restored. Both are literally this function's own public address, so
+// accepting either is not a weakening — it is the same URL written the two ways
+// the stack spells it. Keep both: if the gateway ever stops stripping, the
+// first candidate starts matching and nothing here needs touching.
 //
 // It fails CLOSED: a bad or missing signature is 403 and nothing is written.
 // The whole point is that this URL is public — anyone can POST
@@ -81,10 +102,17 @@ const empty = () => xml('<?xml version="1.0" encoding="UTF-8"?><Response/>');
 // off the forwarded header because the function runs behind the gateway, and
 // the scheme is forced to https because the signature was computed over the
 // https URL the console holds.
-function signedUrl(req: Request): string {
+function signedUrlCandidates(req: Request): string[] {
   const u = new URL(req.url);
   const host = req.headers.get("x-forwarded-host") || u.host;
-  return `https://${host}${u.pathname}${u.search}`;
+  const PREFIX = "/functions/v1";
+
+  // As received, then with the gateway's stripped prefix restored. Order is
+  // only a cost question - whichever matches, matches.
+  const paths = [u.pathname];
+  if (!u.pathname.startsWith(PREFIX)) paths.push(PREFIX + u.pathname);
+
+  return paths.map((p) => `https://${host}${p}${u.search}`);
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -96,12 +124,12 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 // HMAC-SHA1 over url + sorted(key + value) for every POST param.
 async function signatureOk(
-  url: string, params: Record<string, string>, header: string,
+  urls: string[], params: Record<string, string>, header: string,
 ): Promise<boolean> {
-  if (!TWILIO_TOKEN || !header) return false;
+  if (!TWILIO_TOKEN || !header || urls.length === 0) return false;
 
-  let data = url;
-  for (const k of Object.keys(params).sort()) data += k + params[k];
+  let tail = "";
+  for (const k of Object.keys(params).sort()) tail += k + params[k];
 
   const key = await crypto.subtle.importKey(
     "raw",
@@ -110,9 +138,15 @@ async function signatureOk(
     false,
     ["sign"],
   );
-  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  const want = btoa(String.fromCharCode(...new Uint8Array(mac)));
-  return timingSafeEqual(want, header.trim());
+
+  for (const url of urls) {
+    const mac = await crypto.subtle.sign(
+      "HMAC", key, new TextEncoder().encode(url + tail),
+    );
+    const want = btoa(String.fromCharCode(...new Uint8Array(mac)));
+    if (timingSafeEqual(want, header.trim())) return true;
+  }
+  return false;
 }
 
 serve(async (req) => {
@@ -128,13 +162,13 @@ serve(async (req) => {
     const form: Record<string, string> = {};
     for (const [k, v] of new URLSearchParams(raw)) form[k] = v;
 
-    const url = signedUrl(req);
+    const urls = signedUrlCandidates(req);
     const sig = req.headers.get("x-twilio-signature") ?? "";
 
-    if (!(await signatureOk(url, form, sig))) {
-      // Name the exact string we hashed - a signature failure is otherwise
+    if (!(await signatureOk(urls, form, sig))) {
+      // Name the exact strings we hashed - a signature failure is otherwise
       // indistinguishable from a wrong auth token, and both look like silence.
-      console.warn("sms-webhook: signature rejected. hashed url =", url,
+      console.warn("sms-webhook: signature rejected. hashed urls =", urls.join(" | "),
                    "has_token =", TWILIO_TOKEN ? "yes" : "NO",
                    "has_sig =", sig ? "yes" : "no");
       return new Response("forbidden", { status: 403 });

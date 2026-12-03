@@ -417,6 +417,30 @@ host differing from the console's. So the rejection log names the exact string t
 hashed, plus whether a token and a signature were present, because otherwise a signature
 failure is indistinguishable from a wrong auth token and both look like silence.
 
+**⚠️ The Supabase edge gateway IS that rewrite, and it 403'd every receipt (2026-12-02).**
+Twilio POSTs to `https://<ref>.supabase.co/functions/v1/sms-webhook` and signs **that**
+string, but inside the Deno runtime `new URL(req.url).pathname` is `/sms-webhook` — the
+gateway strips the `/functions/v1` prefix before our code sees the request. So the obvious
+one-liner hashed a URL Twilio never signed, and the first live verification text on this
+project was rejected twice with `hashed url = https://<ref>.supabase.co/sms-webhook`. The
+fix hashes a **candidate list** — the path as received, and the path with the prefix
+restored — which is not a weakening, because both strings are literally this function's own
+public address written the two ways the stack spells it; keeping the as-received candidate
+first means a gateway that someday stops stripping needs no code change. **The rejection log
+line is the entire reason this took minutes**: it printed the string it had hashed, and the
+missing prefix was then obvious. Never remove it to tidy the output.
+
+Generalise the shape rather than the cause: **the symptom was an ABSENCE, and it was green
+everywhere.** Sending worked, Twilio accepted the message, `sms_log.status` was `'sent'`,
+the handset buzzed — and `delivery_status` stayed NULL forever. That silently takes out
+three things at once: the line type is never learned (so the next real notification is
+refused for want of one, forever), health check 10 `sms_delivering` can never go green off
+real traffic, and a carrier filter — error 30007, the exact silent drop that check exists to
+catch — becomes invisible again. Nothing errored, nothing was red, and no row said so.
+**When a provider's receipt is the only evidence a channel works, the receipt path needs
+proving by sending, same as the line type itself** — reading the sender's own log proves
+only that we handed the message over.
+
 It **fails closed**: a bad *or missing* signature is 403 and nothing is written. A missing
 auth token is also 403, not a bypass — "we could not verify" is a refusal. The URL is
 public, so without this anyone could POST `Body=STOP&From=+1…` to silence someone else's
