@@ -30,7 +30,6 @@ import {
   StateLine, Row, Pill, Button, AttentionCard,
 } from "@/components/ui";
 import AdminRequestsTab from "./admin/AdminRequestsTab";
-import AdminPicksTab from "./admin/AdminPicksTab";
 import AdminFlaggedTab from "./admin/AdminFlaggedTab";
 import AdminPrepaidTab from "./admin/AdminPrepaidTab";
 import AdminDisputesTab from "./admin/AdminDisputesTab";
@@ -55,7 +54,7 @@ import AdminPlatformTab from "./admin/AdminPlatformTab";
  * rail (Hick). Four captioned groups make it one four-way decision and then one
  * small one. The captions answer "what am I here to do":
  *
- *   OPERATE  the day's work — requests in, jobs running, picks, flagged chat,
+ *   OPERATE  the day's work — requests in, jobs running, flagged chat,
  *            disputes. Everything here is something a human works THROUGH.
  *   MONEY    money the platform is holding that isn't a job yet.
  *   GROW     pipeline — people to follow up with, whoever surfaced them.
@@ -74,8 +73,14 @@ import AdminPlatformTab from "./admin/AdminPlatformTab";
  */
 const ADMIN_NAV: SidebarItem[] = [
   { key: "requests", label: "Requests", icon: "clipboard-list", section: "Operate" },
+  // Jobs carries the pick detail (who won, at what price, out of how many bids)
+  // on each card. It was its own "Picks" tab until 2026-12-03, and that tab was
+  // the clearest case of the repetition the owner asked about: `admin_list_picks`
+  // is the SAME `jobs` rows in the SAME order with three extra columns joined on
+  // (`winning_amount`, `bid_count`, `how`), so the two tabs listed one list
+  // twice and neither one held every fact about it. Three facts do not earn a
+  // twelfth rail item; they earn three lines on the card that already exists.
   { key: "jobs",     label: "Jobs",     icon: "briefcase",      section: "Operate" },
-  { key: "picks",    label: "Picks",    icon: "star",           section: "Operate" },
   { key: "flagged",  label: "Flagged chat", icon: "message-square", section: "Operate" },
   { key: "disputes", label: "Disputes", icon: "alert-triangle", section: "Operate" },
   { key: "prepaid",  label: "Prepaid",  icon: "dollar",         section: "Money" },
@@ -123,10 +128,16 @@ const ADMIN_NAV: SidebarItem[] = [
  * declared cadence). The absence is still watched; it just comes to him.
  *
  * EARNED — appears the moment it has rows, disappears when it is cleared:
- *   Picks, Flagged chat, Disputes, Prepaid, Follow-ups. All five are exception
- *   queues. Disputes has never had a row on this platform; Picks and Flagged
- *   chat are usually zero. Five permanently-empty items in a rail of twelve is
- *   how the rail stopped being read.
+ *   Flagged chat, Disputes, Prepaid, Follow-ups. All four are exception queues.
+ *   Disputes has never had a row on this platform and Flagged chat is usually
+ *   zero. Four permanently-empty items in a rail of eleven is how the rail
+ *   stopped being read.
+ *
+ * Picks was a fifth earned item and is gone as of 2026-12-03, folded onto the
+ * Jobs card. Note what that means for the shape of this function: Picks was
+ * earned by `picks.length`, which is a count of JOBS — so the one tab in this
+ * list whose count could never disagree with an always-visible tab was the one
+ * being conditionally hidden. It appeared exactly when Jobs was non-empty.
  *
  * The counts come from the ones already computed for the badges — one source,
  * so a visible item can never show a badge the filter disagreed with.
@@ -149,11 +160,10 @@ const ADMIN_NAV: SidebarItem[] = [
  */
 function visibleNav(opts: {
   active: string;
-  picks: number; flagged: number; disputes: number; prepaid: number; leads: number;
-  failed: { picks: boolean; flagged: boolean; prepaid: boolean; leads: boolean };
+  flagged: number; disputes: number; prepaid: number; leads: number;
+  failed: { flagged: boolean; prepaid: boolean; leads: boolean };
 }): SidebarItem[] {
   const show = new Set<string>(["requests", "jobs", "accounts", "health", "platform", "activity"]);
-  if (opts.picks > 0    || opts.failed.picks)   show.add("picks");
   if (opts.flagged > 0  || opts.failed.flagged) show.add("flagged");
   if (opts.disputes > 0) show.add("disputes");
   if (opts.prepaid > 0  || opts.failed.prepaid) show.add("prepaid");
@@ -187,7 +197,7 @@ export default function AdminDashboard() {
   const [requests, setRequests] = useState<any[]>([]);
   const [jobs, setJobs] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [tab, setTab] = useState<"health"|"platform"|"requests"|"jobs"|"picks"|"accounts"|"flagged"|"disputes"|"prepaid"|"leads"|"activity">("requests");
+  const [tab, setTab] = useState<"health"|"platform"|"requests"|"jobs"|"accounts"|"flagged"|"disputes"|"prepaid"|"leads"|"activity">("requests");
   // Findings from the nightly sweep (`agent_lead_response_run`), shown on the
   // Follow-ups tab under the estimate leads. `followupsFailed` exists for the
   // usual reason: a failed read is not an empty result, and a confident "nothing
@@ -243,8 +253,13 @@ export default function AdminDashboard() {
   // stops it clearing the real recipient's unread badge.
   const [chatJob, setChatJob] = useState<any>(null);
   const [bidsBy, setBidsBy] = useState<Record<string, any[]>>({});
-  // Who got picked for what, newest first. Built from jobs (not bids) so it also
-  // covers rehires and admin assignments, where no bid was ever accepted.
+  // How each job was won — who was picked, at what price, out of how many bids.
+  // Built from jobs (not bids) so it also covers rehires and admin assignments,
+  // where no bid was ever accepted.
+  //
+  // This was its own tab until 2026-12-03 and is now three lines on the Jobs
+  // card, read through `pickBy` below. The read is unchanged and still has its
+  // own try/catch; what went away is the second list of the same rows.
   const [picks, setPicks] = useState<any[]>([]);
   const [picksFailed, setPicksFailed] = useState(false);
   // Messages the chat guard refused to deliver. The row still exists (that's the
@@ -1003,6 +1018,25 @@ export default function AdminDashboard() {
 
   const openDisputes = disputes.filter(d => d.status === "open").length;
   const newLeads = leads.filter(l => l.status === "new").length;
+  /**
+   * Pick detail by job id, for the Jobs card. `admin_list_picks` returns one row
+   * per job, so this is a straight index — no grouping, and the last writer for a
+   * duplicate id would be the same row anyway.
+   *
+   * ⚠️ A MISSING ENTRY IS "WE DON'T KNOW", NOT "NO BIDS", and the two are easy to
+   * conflate here because the RPC does return a literal `bid_count: 0` for a job
+   * nobody bid on. Three different things produce no entry: the read failed
+   * (`picksFailed`), the job is older than the 200-row window this RPC asks for,
+   * or — the one real zero — the RPC genuinely has no row for it. The renderer
+   * therefore shows the pick lines ONLY when there is an entry, and never
+   * substitutes a default when there isn't. The old Picks tab never had to make
+   * this distinction: it rendered the RPC's rows and nothing else, so absence was
+   * invisible by construction. Reading the same data against a DIFFERENT, longer
+   * list is what creates the gap, and "0 bids" on a job that had five is a lie
+   * the admin would act on.
+   */
+  const pickBy: Record<string, any> = {};
+  for (const p of picks) if (p?.job_id) pickBy[String(p.job_id)] = p;
   const healthAlerts = health ? ((health.no_bid_count||0) + (health.awaiting_confirm_count||0) + (health.awaiting_approval_count||0) + (health.stale_disputes_count||0)) : 0;
   // Follow-ups is ONE tab over two sources, so both of its numbers add both:
   // `openFollowups` is what still wants a phone call, from the sweep or from a
@@ -1013,7 +1047,6 @@ export default function AdminDashboard() {
   // visible item can never carry a badge the filter disagreed with.
   const navItems: SidebarItem[] = visibleNav({
     active: tab,
-    picks: picks.length,
     flagged: chatFlags.length,
     disputes: openDisputes,
     prepaid: prepays.length,
@@ -1021,14 +1054,13 @@ export default function AdminDashboard() {
     // A read that failed keeps its tab reachable, so the Retry inside it is
     // reachable too. The badge below still counts rows only — a badge is a
     // count, and there is nothing to count.
-    failed: { picks: picksFailed, flagged: chatFlagsFailed, prepaid: prepaysFailed, leads: followupsFailed },
+    failed: { flagged: chatFlagsFailed, prepaid: prepaysFailed, leads: followupsFailed },
   }).map(it => ({
     ...it,
     badge: it.key === "health"   ? (healthAlerts || undefined)
          : it.key === "platform" ? (heldReqs.length || undefined)
          : it.key === "requests" ? (counts.requests || undefined)
          : it.key === "jobs"     ? (counts.jobs || undefined)
-         : it.key === "picks"    ? (picks.length || undefined)
          : it.key === "flagged"  ? (chatFlags.length || undefined)
          : it.key === "accounts" ? (accounts.length || undefined)
          : it.key === "disputes" ? (openDisputes || undefined)
@@ -1573,6 +1605,21 @@ export default function AdminDashboard() {
                 resultText={shown.length + " of " + jobs.length + " on this page (searches the page you're on, not all " + counts.jobs + ")"}
               />
             )}
+            {/* ⚠️ THE RETRY THAT CAME WITH THE PICKS TAB. Folding a tab in moves
+                its FAILURE surface too, or the failure stops being reportable:
+                `picksFailed` used to keep the Picks tab in the rail (that is what
+                `failed.picks` was for) so this retry was reachable. With the tab
+                gone, a failed pick read would otherwise show up as every job card
+                quietly dropping three lines — which looks exactly like a platform
+                where nobody has bid on anything. Says what is missing, names what
+                is NOT (the jobs themselves are a separate read and still true),
+                and offers the way out. */}
+            {picksFailed && (
+              <p style={{ color:"var(--ff-warn)", fontSize:".9rem" }}>
+                Couldn&rsquo;t load who won each job or the bid counts — the jobs below are still accurate, but the pick line is missing from each card.{" "}
+                <Button onClick={() => loadAll()}>Retry</Button>
+              </p>
+            )}
             {jobs.length === 0 && <p style={{ color:"rgba(var(--ff-muted), .45)" }}>No jobs yet.</p>}
             {/* A query that empties the list is a different fact from an empty
                 page, and the pager is the fix for one and not the other. */}
@@ -1582,7 +1629,21 @@ export default function AdminDashboard() {
                 <button type="button" onClick={() => setSearch("")} style={{ background:"none", border:"none", color:"var(--ff-c10)", fontFamily:"inherit", fontSize:".9rem", fontWeight:600, cursor:"pointer", padding:0 }}>clear the search</button>.
               </p>
             )}
-            {shown.map(j => (
+            {shown.map(j => {
+              // The three facts the Picks tab used to be, for THIS job. See
+              // `pickBy` for why an absent entry renders nothing at all.
+              const pk = pickBy[String(j.id)];
+              const how = !pk ? null
+                        : pk.how === "client_pick" ? { label:"Client picked", tone:"good" as const }
+                        : pk.how === "rehire"      ? { label:"Rehired their pro", tone:"neutral" as const }
+                        :                            { label:"Assigned by admin", tone:"neutral" as const };
+              // The accepted bid and the job's current price are DIFFERENT
+              // numbers once anyone changes the price, and conflating them hides
+              // the only on-screen evidence that a price moved. Shown only when
+              // they actually disagree, so the common case stays one number.
+              const won = pk?.winning_amount;
+              const priceMoved = won != null && j.amount != null && Number(won) !== Number(j.amount);
+              return (
               // ⚠️ <DashCard> and NOT a <Row>: this card mounts <ContractPanel>
               // and <MilestonePanel>, which are the fail-closed payment gate and
               // the escrow stage list. A Row has one `sub` slot and could not
@@ -1597,11 +1658,22 @@ export default function AdminDashboard() {
                   {" → "}
                   <Ic name="briefcase" size={13} style={{ marginRight:4, marginLeft:4 }} />
                   <span style={{ color:"var(--ff-success)" }}>{pname(j.pro, "Contractor")}</span>
+                  {pk?.company_name && <span style={{ color:"rgba(var(--ff-muted), .5)" }}>{" (" + pk.company_name + ")"}</span>}
                 </div>
                 {j.request?.location && <div style={s.meta}><Ic name="map-pin" size={13} style={{ marginRight:4 }} />{j.request.location}</div>}
                 <div style={s.meta}>Status: {j.status}</div>
-                {j.amount && <div style={s.meta}>Amount: ${j.amount}</div>}
+                {j.amount && <div style={s.meta}>Amount: ${j.amount}{priceMoved ? " (won at $" + won + ")" : ""}</div>}
                 {j.scheduled_at && <div style={s.meta}>Date: {new Date(j.scheduled_at).toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short" })}</div>}
+                {/* HOW this pro got the job. A <Pill> rather than the hand-rolled
+                    chip the Picks tab started with, whose colour came from a
+                    local `how.color` — including a raw --ff-c10 for "rehired",
+                    a second orange on a surface that already has two buttons. */}
+                {how && (
+                  <div style={{ ...s.meta, display:"flex", alignItems:"center", gap:".4rem", flexWrap:"wrap" as const }}>
+                    <Pill tone={how.tone}>{how.label}</Pill>
+                    <span>{pk.bid_count > 0 ? "from " + pk.bid_count + (pk.bid_count === 1 ? " bid" : " bids") : "no bids — matched directly"}</span>
+                  </div>
+                )}
                 <ContractPanel role="admin" job={j} />
                 {j.is_milestone && <MilestonePanel role="admin" job={j} />}
                 <div style={{ marginTop:".75rem", display:"flex", gap:".5rem", flexWrap:"wrap" as const }}>
@@ -1609,13 +1681,12 @@ export default function AdminDashboard() {
                   <Button variant="danger" disabled={busyJob === j.id} onClick={() => deleteJob(j)}><Ic name="trash" size={13} style={{ marginRight:4 }} />{busyJob === j.id ? "Deleting…" : "Delete job"}</Button>
                 </div>
               </DashCard>
-            ))}
+              );
+            })}
             {pager("jobs")}
           </div>
           );
         })()}
-
-        {tab === "picks" && <AdminPicksTab tabNote={tabNote} picksFailed={picksFailed} loadAll={loadAll} picks={picks} />}
 
         {tab === "flagged" && <AdminFlaggedTab tabNote={tabNote} chatFlagsFailed={chatFlagsFailed} loadAll={loadAll} chatFlags={chatFlags} s={s} />}
 
