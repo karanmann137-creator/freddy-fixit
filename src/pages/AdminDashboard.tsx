@@ -363,9 +363,106 @@ export default function AdminDashboard() {
   // One box, several tabs — so the query is cleared whenever the tab changes.
   useEffect(() => { setSearch(""); }, [tab]);
 
-  // Reload whenever any tab's page changes (also fires once on mount).
-  useEffect(() => { loadAll(); }, [page]);
+  // Load once on mount. Paging does NOT come through here — see `loadPage`.
+  useEffect(() => { loadAll(); }, []);
 
+  /**
+   * ⚠️ A FAILED READ IS NOT AN EMPTY RESULT, AND A THROWN READ IS NOT EITHER.
+   *
+   * `supabase.from()` and `supabase.rpc()` RESOLVE with `{data, error}` rather
+   * than throwing, so every read below checks `error` explicitly — a broken
+   * query that only sets an empty array makes a tab render a confident "nothing
+   * here" for a question it never got an answer to. That is the single most
+   * expensive bug shape in this file and it has been found four separate times.
+   *
+   * A read CAN still reject (the network drops, the client throws before it
+   * builds a request), and that used to be caught by giving each read its own
+   * `try/catch`. Those try/catch blocks are what serialised the load: eight of
+   * them in a row, each `await`ing before the next read was even issued. `safe`
+   * replaces all of them — it turns a rejection into the same `{data:null,
+   * error}` shape a failed query already has, so a single read can reject
+   * without taking `Promise.all` (and therefore every other tab) down with it,
+   * and every read can be in flight at once.
+   *
+   * It is a function and not an inline `.catch(...)` at each call site so there
+   * is exactly one definition of "a read that threw is a read that failed".
+   */
+  const safe = <T,>(p: PromiseLike<{ data: T; error: any; count?: number | null }>) =>
+    Promise.resolve(p).then(
+      (r) => r as { data: T | null; error: any; count?: number | null },
+      (e) => ({ data: null, error: e ?? new Error("read rejected"), count: null }),
+    );
+
+  const rangeFor = (n: number): [number, number] => [n * PAGE_SIZE, n * PAGE_SIZE + PAGE_SIZE - 1];
+
+  /** The paged request read, shared by `loadAll` and `loadPage`. */
+  const readRequests = (n: number) => {
+    const [a, b] = rangeFor(n);
+    return safe(supabase.from("client_requests").select("*", { count: "exact" }).order("created_at", { ascending: false }).range(a, b));
+  };
+  /** The paged job read. Embeds the request + both parties so a job card reads
+   *  without cross-referencing. */
+  const readJobs = (n: number) => {
+    const [a, b] = rangeFor(n);
+    return safe(supabase.from("jobs").select("*, request:client_requests!jobs_request_id_fkey(service_needed, location), client:profiles!jobs_client_id_fkey(first_name, last_name), pro:profiles!jobs_contractor_id_fkey(first_name, last_name)", { count: "exact" }).order("created_at", { ascending: false }).range(a, b));
+  };
+
+  /**
+   * Turning a page re-reads ONE table, not the dashboard.
+   *
+   * This used to be `useEffect(() => { loadAll(); }, [page])`, so pressing Next
+   * on the Requests list re-issued all sixteen reads — the accounts list, the
+   * audit trail, the dispute photos, everything — to replace twenty request
+   * rows. The pager is the most-pressed control on the page and it was the most
+   * expensive thing on it.
+   *
+   * `counts` is refreshed here too, deliberately: the pager's own "Page 2 of 4"
+   * is computed from it, so a page read that didn't update the count could show
+   * a Next button for a page that no longer exists.
+   *
+   * ⚠️ THE PAGE NUMBER MOVES ONLY ON A SUCCESSFUL READ. Advancing it first and
+   * fetching after would, on a failed read, leave the pager reading "Page 3"
+   * above page 2's rows — the wrong twenty rows under a confident label, which
+   * is the paging version of rendering a failed read as an empty one.
+   */
+  const loadPage = async (which: "requests" | "jobs", to: number) => {
+    setLoading(true);
+    try {
+      if (which === "requests") {
+        const { data, error, count } = await readRequests(to);
+        if (error) { setLoadError("Couldn't load that page of requests — still showing the page you were on."); return; }
+        setLoadError("");
+        setRequests((data as any[]) ?? []);
+        setCounts(c => ({ ...c, requests: count ?? 0 }));
+      } else {
+        const { data, error, count } = await readJobs(to);
+        if (error) { setLoadError("Couldn't load that page of jobs — still showing the page you were on."); return; }
+        setLoadError("");
+        setJobs((data as any[]) ?? []);
+        setCounts(c => ({ ...c, jobs: count ?? 0 }));
+      }
+      setPage(p => ({ ...p, [which]: to }));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /**
+   * One round trip's worth of latency, not ten.
+   *
+   * ⚠️ NOTHING BELOW MAY `await` BEFORE THE `Promise.all`. Every read is issued
+   * as a promise first and awaited once, together. The previous version did the
+   * opposite for eight of its sixteen reads — prepayments, then picks, then chat
+   * flags, then the audit trail, then follow-ups, then platform status, then the
+   * waitlist twice, each one waiting for the last to come back before it was
+   * sent — which cost eight full network round trips in a strict sequence. The
+   * data was never the problem: the whole dashboard is about 120 rows. The
+   * waiting was.
+   *
+   * If you add a read here, add it to the `Promise.all` array. An `await` added
+   * above it re-introduces the waterfall silently — the page still works, it
+   * just gets slower by one round trip, and nothing anywhere reports that.
+   */
   const loadAll = async () => {
     setLoading(true);
     setLoadError("");
@@ -374,137 +471,129 @@ export default function AdminDashboard() {
     // banner would stay hidden across a retry and silence a DIFFERENT fault.
     setHiddenNow(new Set());
     try {
-    const rRange: [number, number] = [page.requests * PAGE_SIZE, page.requests * PAGE_SIZE + PAGE_SIZE - 1];
-    const jRange: [number, number] = [page.jobs * PAGE_SIZE, page.jobs * PAGE_SIZE + PAGE_SIZE - 1];
-    const results = await Promise.all([
-      supabase.from("client_requests").select("*", { count: "exact" }).order("created_at", { ascending: false }).range(rRange[0], rRange[1]),
-      // Embed the request + both parties so a job card reads without cross-referencing.
-      supabase.from("jobs").select("*, request:client_requests!jobs_request_id_fkey(service_needed, location), client:profiles!jobs_client_id_fkey(first_name, last_name), pro:profiles!jobs_contractor_id_fkey(first_name, last_name)", { count: "exact" }).order("created_at", { ascending: false }).range(jRange[0], jRange[1]),
-      supabase.rpc("admin_list_accounts"),
-      // ALL bids, not just pending — otherwise the winning bid vanishes the moment
-      // the client picks it and the request card can only say "Assigned".
-      supabase.from("bids").select("*").order("amount", { ascending: true }),
-      supabase.rpc("admin_resignup_matches"),
-      supabase.from("disputes").select("*, job:jobs(id, amount, total_charged, contractor_payout, status, payment_status, stripe_payment_intent_id)").order("created_at", { ascending: false }),
-      supabase.from("quote_leads").select("*").order("created_at", { ascending: false }).limit(100),
-      supabase.rpc("admin_health"),
-    ]);
-    // Surface query failures instead of silently rendering empty tabs.
-    const failed = results.map((r: any, i: number) => r?.error ? ["requests","jobs","accounts","bids","re-signup flags","disputes","leads","health"][i] : null).filter(Boolean);
-    if (failed.length) setLoadError("Some data failed to load (" + failed.join(", ") + ") — what's shown may be incomplete.");
-    const [{ data: reqs, count: reqCount }, { data: js, count: jobCount }, { data: accts }, { data: bids }, { data: resignup }, { data: disp }, { data: leadsData }, { data: healthData, error: healthErr }] = results as any[];
-    setRequests(reqs ?? []);
-    setHealthFailed(!!healthErr);
-    setJobs(js ?? []);
-    setAccounts((accts as any[]) ?? []);
-    setDisputes(disp ?? []);
-    setLeads(leadsData ?? []);
-    setHealth(healthData ?? null);
+    const reqP = readRequests(page.requests);
+    const jobP = readJobs(page.jobs);
+    const acctP = safe(supabase.rpc("admin_list_accounts"));
+    // ALL bids, not just pending — otherwise the winning bid vanishes the moment
+    // the client picks it and the request card can only say "Assigned".
+    const bidP = safe(supabase.from("bids").select("*").order("amount", { ascending: true }));
+    const resignP = safe(supabase.rpc("admin_resignup_matches"));
+    const dispP = safe(supabase.from("disputes").select("*, job:jobs(id, amount, total_charged, contractor_payout, status, payment_status, stripe_payment_intent_id)").order("created_at", { ascending: false }));
+    const leadP = safe(supabase.from("quote_leads").select("*").order("created_at", { ascending: false }).limit(100));
+    const healthP = safe(supabase.rpc("admin_health"));
     // Recurring prepay pools (admin RLS = read all) for the Prepaid tab.
-    // ⚠️ The next four reads keep `error` rather than destructuring `{ data }`
-    // alone. The try/catch is NOT what was protecting them: supabase.from() and
-    // supabase.rpc() RESOLVE with {data,error} and do not throw, so a broken
-    // query fell through the catch, set an empty array, and every one of these
-    // tabs rendered a confident "nothing here" for a question it never got an
-    // answer to. Same lesson as auditFailed, four more times.
-    try {
-      const { data: pp, error: ppErr } = await supabase.from("recurring_prepayments")
-        .select("*, plan:client_requests!recurring_prepayments_plan_request_id_fkey(service_needed), client:profiles!recurring_prepayments_client_id_fkey(first_name,last_name)")
-        .order("created_at", { ascending: false });
-      setPrepaysFailed(!!ppErr);
-      setPrepays(ppErr ? [] : (pp ?? []));
-    } catch { setPrepaysFailed(true); setPrepays([]); }
-    // Picks feed. Its own try/catch so an older DB without the RPC still loads
-    // every other tab instead of failing the whole dashboard.
-    try {
-      const { data: pk, error: pkErr } = await supabase.rpc("admin_list_picks", { p_limit: 200 });
-      setPicksFailed(!!pkErr);
-      setPicks(pkErr ? [] : ((pk as any[]) ?? []));
-    } catch { setPicksFailed(true); setPicks([]); }
-    // Blocked chat messages, same defensive pattern.
-    try {
-      const { data: cf, error: cfErr } = await supabase.rpc("admin_list_chat_flags", { p_limit: 200 });
-      setChatFlagsFailed(!!cfErr);
-      setChatFlags(cfErr ? [] : ((cf as any[]) ?? []));
-    } catch { setChatFlagsFailed(true); setChatFlags([]); }
-    // Admin action trail. Own try/catch like the other newer tabs, and the
-    // error is kept rather than swallowed into an empty array — see auditFailed.
-    try {
-      const { data: al, error: alErr } = await supabase.rpc("admin_audit_tail", { p_limit: 300 });
-      setAuditFailed(!!alErr);
-      setAudit((al as any[]) ?? []);
-    } catch { setAuditFailed(true); setAudit([]); }
+    const ppP = safe(supabase.from("recurring_prepayments")
+      .select("*, plan:client_requests!recurring_prepayments_plan_request_id_fkey(service_needed), client:profiles!recurring_prepayments_client_id_fkey(first_name,last_name)")
+      .order("created_at", { ascending: false }));
+    // Pick detail, joined onto the Jobs cards by `pickBy`.
+    const pkP = safe(supabase.rpc("admin_list_picks", { p_limit: 200 }));
+    // Blocked chat messages.
+    const cfP = safe(supabase.rpc("admin_list_chat_flags", { p_limit: 200 }));
+    // Admin action trail.
+    const alP = safe(supabase.rpc("admin_audit_tail", { p_limit: 300 }));
     // Sweep findings for the Follow-ups tab. `p_status: "pending"` rather than
     // null, which is the whole read now: the queue held 14 rows of which 11 were
     // expired and 3 decided, and a closed finding is not work. The RPC carries
     // plain is_admin() server-side, not admin_guard — the second factor rides our
     // own Resend mailer, and a mailer outage must never blind this dashboard.
-    try {
-      const { data: aa, error: aaErr } = await supabase.rpc("admin_list_agent_actions", { p_limit: 100, p_status: "pending" });
-      setFollowupsFailed(!!aaErr);
-      // Past `expires_at` a finding is STILL literally 'pending' — the status is
-      // stamped by a sweep, not by the clock — so the expired ones are dropped
-      // here. They are not work: the next run raises a fresh row for anything
-      // that is still true.
-      setFollowups(aaErr ? [] : (((aa as any[]) ?? []).filter(a => !a?.is_expired)));
-    } catch { setFollowupsFailed(true); setFollowups([]); }
-    // Platform mode + everything the pause is holding. Three separate try/catch
-    // blocks so a DB that predates any one of them still renders the rest.
-    try {
-      const { data: ps, error: psErr } = await supabase.rpc("platform_status");
-      // An unrecognised mode is a failed read too, not a reason to keep the
-      // default: platMode starts at "open", so anything that leaves it untouched
-      // leaves the picker claiming the site is taking jobs.
-      const m = (ps as any)?.mode;
-      const known = m === "open" || m === "paused" || m === "waitlist";
-      setPlatFailed(!!psErr || !known);
-      if (known) setPlatMode(m);
-      const n = (ps as any)?.notice;
-      if (n && typeof n === "object") {
-        setNoticeDraft({
-          headline: String(n.headline ?? DEFAULT_NOTICE.headline),
-          body:     String(n.body     ?? DEFAULT_NOTICE.body),
-          cta:      String(n.cta      ?? DEFAULT_NOTICE.cta),
-          // `??` and not `||` on purpose: a saved empty string means the owner
-          // switched the detail panel off, and `||` would keep resurrecting the
-          // default copy they had just cleared.
-          details:  String(n.details  ?? DEFAULT_NOTICE.details),
-        });
-      }
-    } catch { setPlatFailed(true); /* leave the defaults — the tab still renders */ }
-    try {
-      const { data: wl } = await supabase.rpc("admin_list_waitlisted", { p_limit: 200 });
-      setHeldReqs((wl as any[]) ?? []);
-    } catch { setHeldReqs([]); }
-    try {
-      const { data: wr } = await supabase.from("waitlist")
-        .select("id, name, email, phone, service, description, source, created_at, notified_at")
-        .order("created_at", { ascending: false }).limit(200);
-      setWaitlistRows(wr ?? []);
-    } catch { setWaitlistRows([]); }
-    // Resolve signed URLs for all dispute photos (problem-photos is private). Both
-    // the claim photos and the contractor-response photos are signed in a single
+    const aaP = safe(supabase.rpc("admin_list_agent_actions", { p_limit: 100, p_status: "pending" }));
+    // Platform mode + everything the pause is holding.
+    const psP = safe(supabase.rpc("platform_status"));
+    const wlP = safe(supabase.rpc("admin_list_waitlisted", { p_limit: 200 }));
+    const wrP = safe(supabase.from("waitlist")
+      .select("id, name, email, phone, service, description, source, created_at, notified_at")
+      .order("created_at", { ascending: false }).limit(200));
+    // Signed URLs for dispute photos (problem-photos is private). CHAINED off
+    // the disputes read rather than awaited after it, so the signing starts the
+    // instant the disputes land and overlaps everything else in the batch. Both
+    // the claim photos and the contractor-response photos are signed in one
     // parallel pass instead of two sequential per-dispute loops.
     const sign = (paths: string[]) => Promise.all((paths ?? []).map((pp: string) =>
       supabase.storage.from("problem-photos").createSignedUrl(pp, 3600)
         .then(({ data }) => data?.signedUrl).catch(() => null)));
-    const dp: Record<string, string[]> = {};
-    const rp: Record<string, string[]> = {};
-    await Promise.all((disp ?? []).flatMap((d: any) => [
-      (d.photo_paths?.length ? sign(d.photo_paths).then(u => { dp[d.id] = u.filter(Boolean) as string[]; }) : Promise.resolve()),
-      (d.contractor_response_photos?.length ? sign(d.contractor_response_photos).then(u => { rp[d.id] = u.filter(Boolean) as string[]; }) : Promise.resolve()),
-    ]));
-    setDisputePhotos(dp);
-    setDisputeRespPhotos(rp);
-    setCounts({ requests: reqCount ?? 0, jobs: jobCount ?? 0 });
+    const photoP = dispP.then(async ({ data }) => {
+      const dp: Record<string, string[]> = {};
+      const rp: Record<string, string[]> = {};
+      await Promise.all(((data as any[]) ?? []).flatMap((d: any) => [
+        (d.photo_paths?.length ? sign(d.photo_paths).then(u => { dp[d.id] = u.filter(Boolean) as string[]; }) : Promise.resolve()),
+        (d.contractor_response_photos?.length ? sign(d.contractor_response_photos).then(u => { rp[d.id] = u.filter(Boolean) as string[]; }) : Promise.resolve()),
+      ]));
+      return { dp, rp };
+    }).catch(() => ({ dp: {}, rp: {} }));
+
+    const [req, job, acct, bid, resign, disp, lead, healthR, pp, pk, cf, al, aa, ps, wl, wr, photos] =
+      await Promise.all([reqP, jobP, acctP, bidP, resignP, dispP, leadP, healthP, ppP, pkP, cfP, alP, aaP, psP, wlP, wrP, photoP]);
+
+    // Surface query failures instead of silently rendering empty tabs. Only the
+    // reads with no tab-level failure surface of their own are named here; the
+    // rest set their own flag below, which is what keeps a Retry next to the
+    // thing that failed rather than in one banner at the top.
+    const failed = [
+      req.error    && "requests",
+      job.error    && "jobs",
+      acct.error   && "accounts",
+      bid.error    && "bids",
+      resign.error && "re-signup flags",
+      disp.error   && "disputes",
+      lead.error   && "leads",
+      healthR.error && "health",
+    ].filter(Boolean) as string[];
+    if (failed.length) setLoadError("Some data failed to load (" + failed.join(", ") + ") — what's shown may be incomplete.");
+
+    setRequests((req.data as any[]) ?? []);
+    setJobs((job.data as any[]) ?? []);
+    setCounts({ requests: req.count ?? 0, jobs: job.count ?? 0 });
+    setAccounts((acct.data as any[]) ?? []);
+    setDisputes((disp.data as any[]) ?? []);
+    setLeads((lead.data as any[]) ?? []);
+    setHealth(healthR.data ?? null);
+    setHealthFailed(!!healthR.error);
+    setPrepaysFailed(!!pp.error);
+    setPrepays(pp.error ? [] : ((pp.data as any[]) ?? []));
+    setPicksFailed(!!pk.error);
+    setPicks(pk.error ? [] : ((pk.data as any[]) ?? []));
+    setChatFlagsFailed(!!cf.error);
+    setChatFlags(cf.error ? [] : ((cf.data as any[]) ?? []));
+    setAuditFailed(!!al.error);
+    setAudit((al.data as any[]) ?? []);
+    setFollowupsFailed(!!aa.error);
+    // Past `expires_at` a finding is STILL literally 'pending' — the status is
+    // stamped by a sweep, not by the clock — so the expired ones are dropped
+    // here. They are not work: the next run raises a fresh row for anything
+    // that is still true.
+    setFollowups(aa.error ? [] : (((aa.data as any[]) ?? []).filter(a => !a?.is_expired)));
+    // An unrecognised mode is a failed read too, not a reason to keep the
+    // default: platMode starts at "open", so anything that leaves it untouched
+    // leaves the picker claiming the site is taking jobs.
+    const m = (ps.data as any)?.mode;
+    const known = m === "open" || m === "paused" || m === "waitlist";
+    setPlatFailed(!!ps.error || !known);
+    if (known) setPlatMode(m);
+    const n = (ps.data as any)?.notice;
+    if (n && typeof n === "object") {
+      setNoticeDraft({
+        headline: String(n.headline ?? DEFAULT_NOTICE.headline),
+        body:     String(n.body     ?? DEFAULT_NOTICE.body),
+        cta:      String(n.cta      ?? DEFAULT_NOTICE.cta),
+        // `??` and not `||` on purpose: a saved empty string means the owner
+        // switched the detail panel off, and `||` would keep resurrecting the
+        // default copy they had just cleared.
+        details:  String(n.details  ?? DEFAULT_NOTICE.details),
+      });
+    }
+    setHeldReqs((wl.data as any[]) ?? []);
+    setWaitlistRows((wr.data as any[]) ?? []);
+    setDisputePhotos(photos.dp);
+    setDisputeRespPhotos(photos.rp);
+
     const bb: Record<string, any[]> = {};
-    (bids ?? []).forEach((b: any) => { if (!bb[b.request_id]) bb[b.request_id] = []; bb[b.request_id].push(b); });
+    ((bid.data as any[]) ?? []).forEach((b: any) => { if (!bb[b.request_id]) bb[b.request_id] = []; bb[b.request_id].push(b); });
     setBidsBy(bb);
 
     // Likely re-signups of deleted, poorly-rated accounts — matched server-side
     // by admin_resignup_matches() (hashes built and joined in SQL).
     const fm: Record<string, { fields: string[]; avg: number; count: number; date: string }> = {};
-    for (const r of (resignup ?? [])) {
+    for (const r of ((resign.data as any[]) ?? [])) {
       fm[r.contractor_id] = { fields: r.fields ?? [], avg: r.avg_score, count: r.review_count, date: r.deleted_at };
     }
     setFlagMatches(fm);
@@ -517,6 +606,9 @@ export default function AdminDashboard() {
   };
 
   const pageCount = (which: "requests"|"jobs") => Math.max(1, Math.ceil((counts[which] || 0) / PAGE_SIZE));
+  /** Move a list to a page. `loadPage` owns both the read and the page number,
+   *  so they cannot disagree — see its docblock. */
+  const goPage = (which: "requests"|"jobs", to: number) => { loadPage(which, to); };
   const pager = (which: "requests"|"jobs") => (
     counts[which] > PAGE_SIZE ? (
       <div style={{ display:"flex", gap:".75rem", alignItems:"center", justifyContent:"center", marginTop:"1.25rem" }}>
@@ -525,11 +617,16 @@ export default function AdminDashboard() {
             the literal was a second, competing answer to the same question —
             and an inline style beats the sheet, so the page's number would have
             won and the primitive's would never have applied. */}
+        {/* These used to call `setPage` and let a `useEffect(…, [page])` turn
+            the new number into a full sixteen-read reload of the whole
+            dashboard — to replace twenty rows. `goPage` reads the one table
+            instead, and owns the page number so the label and the rows under
+            it can never disagree. Don't reach for `setPage` here. */}
         <Button disabled={page[which] <= 0}
-          onClick={() => setPage(p => ({ ...p, [which]: Math.max(0, p[which] - 1) }))}>← Prev</Button>
+          onClick={() => goPage(which, Math.max(0, page[which] - 1))}>← Prev</Button>
         <span style={{ color:"rgba(var(--ff-muted), .6)", fontSize:".82rem" }}>Page {page[which] + 1} of {pageCount(which)}</span>
         <Button disabled={page[which] >= pageCount(which) - 1}
-          onClick={() => setPage(p => ({ ...p, [which]: p[which] + 1 }))}>Next →</Button>
+          onClick={() => goPage(which, page[which] + 1)}>Next →</Button>
       </div>
     ) : null
   );
