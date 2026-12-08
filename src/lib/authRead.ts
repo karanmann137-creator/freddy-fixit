@@ -59,7 +59,13 @@ export type AuthRead =
   | { kind: "unknown" };
 
 // Retryable = the connection, not the credential.
-function isTransient(err: any): boolean {
+//
+// EXPORTED because the same question is asked of `verifyOtp` on /auth/confirm,
+// and the answer decides whether the person is offered a Refresh that can work
+// or told the link is spent. Two copies of this would be two chances to get the
+// direction wrong, which is the whole reason this file exists — so it is one
+// predicate, shared, per CLAUDE.md.
+export function isTransientAuthError(err: any): boolean {
   if (!err) return false;
   if (err.name === "AuthRetryableFetchError") return true;
   const s = Number(err.status);
@@ -72,12 +78,12 @@ export async function readAuthUser(): Promise<AuthRead> {
   try {
     const { data, error } = await supabase.auth.getUser();
     if (data?.user) return { kind: "user", userId: data.user.id, email: data.user.email ?? null };
-    if (isTransient(error)) return { kind: "unknown" };
+    if (isTransientAuthError(error)) return { kind: "unknown" };
     return { kind: "signedOut" };
   } catch (e) {
     // getUser() normally resolves rather than throwing, so a throw here is the
     // genuinely unknown case — but see the default-direction note above: only
     // a positively transient shape earns the dead end.
-    return isTransient(e) ? { kind: "unknown" } : { kind: "signedOut" };
+    return isTransientAuthError(e) ? { kind: "unknown" } : { kind: "signedOut" };
   }
 }

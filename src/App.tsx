@@ -12,6 +12,7 @@ import Home from "@/pages/Home";
 import Login from "@/pages/Login";
 import UpdatePassword from "@/pages/UpdatePassword";
 import AuthCallback from "@/pages/AuthCallback";
+import AuthConfirm from "@/pages/AuthConfirm";
 // Eager, and it is three return branches of DeadEnd so it costs almost nothing.
 // It is the page a client lands on after paying from the mobile app when the app
 // did not intercept the universal link, and a lazy chunk that fails to download
@@ -385,6 +386,19 @@ export default function App() {
       <Route path="/login" component={Login} />
       <Route path="/update-password" component={UpdatePassword} />
       <Route path="/auth/callback" component={AuthCallback} />
+      {/* Where an emailed confirmation link lands once the Supabase template
+          points at OUR domain (`?token_hash=…&type=…`). It spends the token and
+          hands over to /auth/callback above, which keeps the only copy of the
+          post-sign-in flow. PUBLIC by definition — nobody is signed in yet.
+
+          ⚠️ THIS IS THE APP-CLAIMABLE HALF OF A DELIBERATE SPLIT, and the two
+          must not be merged. A universal link does not fire on a cross-domain
+          redirect, so a link on supabase.co can never reach the app; and
+          /auth/callback is the OAuth target, whose PKCE verifier lives only in
+          the browser that started the round-trip, so an app claiming THAT path
+          would intercept a sign-in it cannot finish. /auth/confirm is the one
+          safe path to claim. See the header of AuthConfirm.tsx. */}
+      <Route path="/auth/confirm" component={AuthConfirm} />
       {/* Stripe's return target for a checkout or payout setup STARTED IN THE
           MOBILE APP (supabase/functions/_shared/returnTo.ts builds the URL from
           a "web" | "app" enum). The app claims this path as a universal link and

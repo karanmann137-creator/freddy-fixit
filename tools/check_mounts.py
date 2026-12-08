@@ -222,7 +222,17 @@ INVARIANTS = {
     # That is the /client incident verbatim, and it was found by a client
     # complaining. The needle is the path rather than the component name because
     # the path is what Stripe was handed and cannot be changed after the fact.
-    "src/App.tsx": ["<ChatWidget", "<GoogleReviewModal", "<FinishSignupBanner", "<ScrollToTop", "<TermsSheet", '"/app/return/:kind"'],
+    # 2026-12-08: `/auth/confirm` is where an emailed confirmation link lands
+    # once the Supabase template points at our own domain. Same membership
+    # argument as `/app/return/:kind` and the same disguise: the catch-all is
+    # `<Redirect to="/" />`, so losing this route does not 404 -- it serves the
+    # marketing homepage, 200 OK, to somebody who has just clicked "confirm your
+    # email", and their account is left unconfirmed with no error anywhere. The
+    # needle is the PATH, not the component, because the path is baked into
+    # emails already sent and into the app's claimed-domain list; neither can be
+    # changed after the fact. It is also the one path the mobile app may claim,
+    # so a rename here silently breaks deep links in a shipped binary.
+    "src/App.tsx": ["<ChatWidget", "<GoogleReviewModal", "<FinishSignupBanner", "<ScrollToTop", "<TermsSheet", '"/app/return/:kind"', '"/auth/confirm"'],
     # 2026-11-16: the terms gate on the signing path, needled twice because it
     # guards two sibling functions -- contractorSign and clientSign -- and an
     # asymmetric guard between siblings is the bug shape that bit AuthCallback's
