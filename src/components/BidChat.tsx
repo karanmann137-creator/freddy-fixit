@@ -541,6 +541,13 @@ export default function BidChat({
             senderId={reportMsg.sender_id}
             senderName={otherName}
             excerpt={reportMsg.content}
+            // The URL this thread already signed for the bubble, not a fresh one.
+            // A bid-stage thread is exactly where a stranger reaches you, and a
+            // photo sent on its own carries `content = ''` — without this the
+            // sheet asked "what was wrong with it?" about a blank.
+            attachment={reportMsg.attachment_path
+              ? { url: mediaUrls[reportMsg.attachment_path], type: reportMsg.attachment_type }
+              : null}
             onClose={() => setReportMsg(null)}
             onDone={n => { setErr(null); setNotice(n); }}
             onBlocked={() => { if (other) void messageBlockState(other).then(setBlock); }}

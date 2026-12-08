@@ -1700,6 +1700,8 @@ export type Database = {
       }
       message_reports: {
         Row: {
+          attachment_path: string | null
+          attachment_type: string | null
           created_at: string
           detail: string | null
           id: string
@@ -1716,6 +1718,8 @@ export type Database = {
           resolved_by: string | null
         }
         Insert: {
+          attachment_path?: string | null
+          attachment_type?: string | null
           created_at?: string
           detail?: string | null
           id?: string
@@ -1732,6 +1736,8 @@ export type Database = {
           resolved_by?: string | null
         }
         Update: {
+          attachment_path?: string | null
+          attachment_type?: string | null
           created_at?: string
           detail?: string | null
           id?: string
@@ -3060,6 +3066,8 @@ export type Database = {
       admin_list_message_reports: {
         Args: { p_limit?: number | null }
         Returns: {
+          attachment_path: string
+          attachment_type: string
           blocked_either_way: boolean
           created_at: string
           detail: string

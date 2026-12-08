@@ -21,6 +21,8 @@
 // reports: "Nothing has been blocked" over an unanswered report would be the
 // congratulate-on-a-failed-read bug again, one list along.
 import { DashCard, Pill, Button, ButtonRow } from "@/components/ui";
+import FadeImg from "@/components/FadeImg";
+import { Sk } from "@/components/Skeleton";
 import { jobCode } from "@/lib/jobCode";
 
 const when = (ts: string) =>
@@ -49,6 +51,64 @@ function RoleTag({ role }: { role?: string | null }) {
   );
 }
 
+/**
+ * The reported attachment, or an honest sentence about why it is not here.
+ *
+ * ⚠️ THE THREE OUTCOMES MUST LOOK DIFFERENT, WHICH IS THE WHOLE REASON THIS IS
+ * A COMPONENT AND NOT AN `<img>`. Signed → the picture. Asked and refused →
+ * "the picture is no longer available", because a bid-thread object stops being
+ * readable the moment its request is deleted (`bid_media_select` keys off the
+ * message row and has no admin branch) and the admin needs to know that the
+ * report is thin rather than that the photo was innocent. Not asked yet → a
+ * skeleton. Rendering nothing for the middle case is how this surface failed in
+ * the first place: a report about a photo that showed no photo and said nothing
+ * about why reads as a report about nothing.
+ *
+ * The PATH is still shown when there is no picture — it is what makes a support
+ * conversation about a specific object possible, and it is not a secret: an
+ * object path is not a signature.
+ */
+function ReportedMedia({ path, type, url }: {
+  path: string;
+  type?: string | null;
+  /** undefined = not asked yet. null = asked, no URL. string = signed. */
+  url: string | null | undefined;
+}) {
+  if (url === undefined) {
+    return (
+      <div aria-busy="true" style={{ marginBottom: "var(--ff-s2)" }}>
+        <span className="ff-sr-only">Loading the reported attachment</span>
+        <Sk w={200} h={140} r={6} />
+      </div>
+    );
+  }
+  if (url === null) {
+    return (
+      <div style={{
+        fontSize: ".8rem", lineHeight: 1.55, color: "var(--ff-warn)",
+        marginBottom: "var(--ff-s2)",
+      }}>
+        A {type === "video" ? "video" : "photo"} was reported, but it can no longer be
+        opened from here.{" "}
+        <span style={{ color: "rgba(var(--ff-muted), .5)", wordBreak: "break-all" }}>{path}</span>
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginBottom: "var(--ff-s2)" }}>
+      {type === "video" ? (
+        <video src={url} controls playsInline
+          style={{ maxWidth: "100%", maxHeight: 320, borderRadius: 6, display: "block" }} />
+      ) : (
+        <a href={url} target="_blank" rel="noreferrer">
+          <FadeImg src={url} alt="The reported attachment"
+            style={{ maxWidth: "100%", maxHeight: 320, borderRadius: 6, display: "block" }} />
+        </a>
+      )}
+    </div>
+  );
+}
+
 export default function AdminFlaggedTab(props: {
   tabNote: (key: string, text: string) => import("react/jsx-runtime").JSX.Element | null;
   chatFlagsFailed: boolean;
@@ -57,12 +117,18 @@ export default function AdminFlaggedTab(props: {
   /** Reported messages, unresolved first (the RPC orders them). */
   reports: any[];
   reportsFailed: boolean;
+  /**
+   * Signed URLs for reported attachments, keyed by the snapshotted path.
+   * A string is signed, **null** is "asked and could not get it", and a MISSING
+   * key is "not asked yet". Those last two must read differently on screen.
+   */
+  reportMedia: Record<string, string | null>;
   /** Report id whose resolve write is in flight. */
   busyReport: string | null;
   resolveReport: (r: any, outcome: "actioned" | "dismissed") => void;
   s: { title: { fontSize: string; fontWeight: number; color: string; marginBottom: string; }; meta: { fontSize: string; color: string; marginBottom: string; }; };
 }) {
-  const { tabNote, chatFlagsFailed, loadAll, chatFlags, reports, reportsFailed, busyReport, resolveReport, s } = props;
+  const { tabNote, chatFlagsFailed, loadAll, chatFlags, reports, reportsFailed, reportMedia, busyReport, resolveReport, s } = props;
   const open = reports.filter(r => !r?.resolved_at);
   return (
     <div>
@@ -123,7 +189,30 @@ export default function AdminFlaggedTab(props: {
                     </div>
                   )}
 
-                  <div style={quote}>{r.message_content}</div>
+                  {/* What was actually sent. ⚠️ THIS BLOCK USED TO BE A BARE
+                      `{r.message_content}` AND A REPORTED PHOTO RENDERED AS AN
+                      EMPTY RED-EDGED BOX — chat media is a `messages` row with
+                      an `attachment_path`, and a photo sent on its own carries
+                      `content = ''`. Everything upstream reported success and
+                      the one fact the queue exists to carry was missing. The
+                      writer now normalises that empty string to NULL, so the
+                      "no text" line below is a null test and not a `|| ""`. */}
+                  <div style={quote}>
+                    {!!r.attachment_path && (
+                      <ReportedMedia
+                        path={r.attachment_path}
+                        type={r.attachment_type}
+                        url={reportMedia[r.attachment_path]}
+                      />
+                    )}
+                    {r.message_content?.trim()
+                      ? r.message_content
+                      : <span style={{ color:"rgba(var(--ff-muted), .5)", fontStyle:"italic" }}>
+                          {r.attachment_path
+                            ? "No message with it."
+                            : "The message had no text in it."}
+                        </span>}
+                  </div>
 
                   <div style={{ ...s.meta, marginTop:"var(--ff-s2)" }}>
                     {r.service || "Message"}

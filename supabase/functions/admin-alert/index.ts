@@ -140,7 +140,7 @@ serve(async (req) => {
       // no auth.uid(), so the guard would be false and it would return nothing.
       const { data: r } = id
         ? await admin.from("message_reports")
-            .select("reason,detail,message_content,reporter_id,reported_id,job_id,request_id,created_at")
+            .select("reason,detail,message_content,attachment_path,attachment_type,reporter_id,reported_id,job_id,request_id,created_at")
             .eq("id", id).maybeSingle()
         : { data: null } as any;
       if (!r) {
@@ -184,11 +184,24 @@ serve(async (req) => {
       }
 
       const quoted = String(r.message_content || "").slice(0, 1200);
+      // ⚠️ THE EMAIL NAMES THE ATTACHMENT AND DELIBERATELY DOES NOT CARRY IT.
+      // A `message-media` signature lasts an hour and this email gets read days later,
+      // so an embedded <img> would render broken — which reads as "there was nothing
+      // attached", the exact illusion this ship exists to remove. Worse, an email is
+      // forwardable and an hour-long signature in one is a leak of a stranger's photo.
+      // The admin opens it in the Flagged tab, where it is signed fresh on load.
+      // Saying it in WORDS is what makes a photo-only report legible here: without
+      // this line the card carried a reason and nothing else, because `quoted` is ""
+      // for a message whose whole content was the picture.
+      const attLabel = r.attachment_path
+        ? (r.attachment_type === "video" ? "A video was reported" : "A photo was reported")
+        : "";
       const html = wrap(`
         <p style="font-size:16px;">A message has been <strong>reported</strong>.</p>
         ${row("Reason", String(r.reason || "").replace(/_/g, " "))}
         ${row("What they added", r.detail)}
         ${live > 0 ? `<p style="margin:.75rem 0;padding:.75rem;border-radius:8px;background:rgba(234,107,20,.15);border-left:3px solid #ea6b14;"><strong>${live} job(s) under way between these two.</strong> If either of them blocks the other, their messages close while the work, the agreement and any money held all carry on — somebody has to call them.</p>` : ""}
+        ${attLabel ? `<p style="margin:.75rem 0;padding:.6rem .75rem;border-radius:6px;background:rgba(240,244,255,.05);border-left:3px solid rgba(239,68,68,.5);"><strong>${esc(attLabel)}.</strong> ${quoted ? "It came with the message below." : "There was no message with it."} Open the Flagged tab to see it — it is not attached here on purpose.</p>` : ""}
         ${quoted ? `<p style="margin:.75rem 0 0;"><strong style="color:#9aa4bf;">The message:</strong></p>
         <div style="white-space:pre-wrap;font-size:14px;line-height:1.6;background:rgba(240,244,255,.05);border-left:3px solid rgba(239,68,68,.5);border-radius:6px;padding:.6rem .75rem;">${esc(quoted)}</div>` : ""}
         <p style="margin:1rem 0 .25rem;color:#9aa4bf;"><strong>Reported by</strong></p>

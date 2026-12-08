@@ -845,6 +845,15 @@ export default function JobChat({
             messageId={reportMsg.id}
             senderId={reportMsg.sender_id}
             excerpt={reportMsg.content}
+            // The URL this thread already signed for the bubble, not a fresh one:
+            // opening the sheet mints nothing, so it cannot fail on its own, and
+            // the picture is there the instant the sheet opens. `attachment_path`
+            // is the presence test — `mediaUrls[...]` is undefined for the second
+            // or so before the signature lands, which the sheet shows as a
+            // skeleton rather than as no attachment at all.
+            attachment={reportMsg.attachment_path
+              ? { url: mediaUrls[reportMsg.attachment_path], type: reportMsg.attachment_type }
+              : null}
             onClose={() => setReportMsg(null)}
             onDone={n => { setErr(""); setNotice(n); }}
             onBlocked={() => { if (other) void messageBlockState(other).then(setBlock); }}

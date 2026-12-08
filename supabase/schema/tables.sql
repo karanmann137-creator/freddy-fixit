@@ -472,6 +472,8 @@
 --   resolved_by  uuid
 --   outcome  text
 --   resolution  text
+--   attachment_path  text
+--   attachment_type  text
 
 -- table messages   (RLS on)
 --   id  uuid  not null  default gen_random_uuid()

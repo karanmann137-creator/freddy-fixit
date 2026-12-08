@@ -289,6 +289,23 @@ export default function AdminDashboard() {
   const [reports, setReports] = useState<any[]>([]);
   const [reportsFailed, setReportsFailed] = useState(false);
   const [busyReport, setBusyReport] = useState<string | null>(null);
+  /**
+   * Signed URLs for reported chat attachments, keyed by the snapshotted path.
+   *
+   * ⚠️ THREE STATES, THROUGH TWO, AND THE THIRD IS THE ONE THAT MATTERS. A key
+   * holding a string is signed; a key holding **null** means we asked and could
+   * not get it; a MISSING key means we have not asked yet. The tab has to tell
+   * the second from the third, because they look identical and read opposite:
+   * "still loading" is a spinner, "gone" is a sentence. A report is read days
+   * after it was filed, and the one thing an admin must never be shown about a
+   * reported photo is an empty space with no explanation — that is the bug this
+   * whole ship exists to close, one layer along.
+   *
+   * Signed here and not in the tab because the dashboard tabs hold no state.
+   * An hour is the signature's life, which is longer than anyone sits on this
+   * screen; `loadAll` re-signs on every Retry.
+   */
+  const [reportMedia, setReportMedia] = useState<Record<string, string | null>>({});
   const [flagMatches, setFlagMatches] = useState<Record<string, { fields: string[]; avg: number; count: number; date: string }>>({});
   const [accountQ, setAccountQ] = useState("");
   const [accountRole, setAccountRole] = useState<"all"|"client"|"contractor"|"admin"|"orphaned">("all");
@@ -579,7 +596,32 @@ export default function AdminDashboard() {
     setChatFlagsFailed(!!cf.error);
     setChatFlags(cf.error ? [] : ((cf.data as any[]) ?? []));
     setReportsFailed(!!mr.error);
-    setReports(mr.error ? [] : ((mr.data as any[]) ?? []));
+    const reportRows = mr.error ? [] : ((mr.data as any[]) ?? []);
+    setReports(reportRows);
+    // Sign the reported attachments. Deliberately NOT awaited inside loadAll:
+    // the queue is readable the moment the rows land, and a storage hiccup must
+    // not hold up the other fourteen reads this function makes. Every path that
+    // comes back without a URL is recorded as an explicit null — see the state's
+    // own note on why absent and null cannot mean the same thing here.
+    const mediaPaths = Array.from(new Set(
+      reportRows.map(r => r?.attachment_path).filter((p): p is string => !!p)));
+    if (mediaPaths.length > 0) {
+      void supabase.storage.from("message-media").createSignedUrls(mediaPaths, 60 * 60)
+        .then(({ data, error }) => {
+          const next: Record<string, string | null> = {};
+          for (const p of mediaPaths) next[p] = null;
+          if (!error) {
+            for (const row of data ?? []) {
+              // `createSignedUrls` reports per-path failures INSIDE the array
+              // rather than on the call, so a top-level success is not evidence
+              // that any given object signed. A bid-thread object whose request
+              // has since been deleted fails exactly here.
+              if (row?.path && row?.signedUrl) next[row.path] = row.signedUrl;
+            }
+          }
+          setReportMedia(prev => ({ ...prev, ...next }));
+        });
+    }
     setAuditFailed(!!al.error);
     setAudit((al.data as any[]) ?? []);
     setFollowupsFailed(!!aa.error);
@@ -1855,7 +1897,7 @@ export default function AdminDashboard() {
           );
         })()}
 
-        {tab === "flagged" && <AdminFlaggedTab tabNote={tabNote} chatFlagsFailed={chatFlagsFailed} loadAll={loadAll} chatFlags={chatFlags} reports={reports} reportsFailed={reportsFailed} busyReport={busyReport} resolveReport={resolveReport} s={s} />}
+        {tab === "flagged" && <AdminFlaggedTab tabNote={tabNote} chatFlagsFailed={chatFlagsFailed} loadAll={loadAll} chatFlags={chatFlags} reports={reports} reportsFailed={reportsFailed} reportMedia={reportMedia} busyReport={busyReport} resolveReport={resolveReport} s={s} />}
 
         {tab === "prepaid" && <AdminPrepaidTab prepaysFailed={prepaysFailed} loadAll={loadAll} prepays={prepays} busyRefund={busyRefund} refundPrepay={refundPrepay} />}
 

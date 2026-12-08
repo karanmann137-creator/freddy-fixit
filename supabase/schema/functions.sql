@@ -825,7 +825,7 @@ $function$;
 
 -- admin_list_message_reports(p_limit integer)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_list_message_reports(p_limit integer DEFAULT 100)
- RETURNS TABLE(id uuid, created_at timestamp with time zone, reason text, detail text, message_content text, message_id uuid, job_id uuid, request_id uuid, reporter_id uuid, reporter_name text, reporter_role text, reported_id uuid, reported_name text, reported_role text, resolved_at timestamp with time zone, outcome text, resolution text, blocked_either_way boolean, live_jobs integer, service text)
+ RETURNS TABLE(id uuid, created_at timestamp with time zone, reason text, detail text, message_content text, message_id uuid, job_id uuid, request_id uuid, attachment_path text, attachment_type text, reporter_id uuid, reporter_name text, reporter_role text, reported_id uuid, reported_name text, reported_role text, resolved_at timestamp with time zone, outcome text, resolution text, blocked_either_way boolean, live_jobs integer, service text)
  LANGUAGE sql
  STABLE SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
@@ -833,6 +833,7 @@ AS $function$
   select
     r.id, r.created_at, r.reason, r.detail,
     r.message_content, r.message_id, r.job_id, r.request_id,
+    r.attachment_path, r.attachment_type,
     r.reporter_id,
     nullif(trim(coalesce(rp.first_name,'') || ' ' || coalesce(rp.last_name,'')), ''),
     rp.role,
@@ -8010,11 +8011,19 @@ begin
     return jsonb_build_object('ok', true, 'id', v_existing, 'already', true);
   end if;
 
+  -- `nullif(trim(...), '')` on the content, which is NEW here and is the whole
+  -- point: a photo-only message stores content = '', and an empty string is not
+  -- an absence -- every reader downstream has to write `content || "no text"`
+  -- rather than a null test, and the admin row showed a blank quote block where a
+  -- missing one would have been honest. Normalise it once, at the only writer.
   insert into public.message_reports
     (message_id, reporter_id, reported_id, message_content, job_id, request_id,
-     reason, detail)
+     attachment_path, attachment_type, reason, detail)
   values
-    (p_message_id, auth.uid(), v_m.sender_id, v_m.content, v_m.job_id, v_m.request_id,
+    (p_message_id, auth.uid(), v_m.sender_id,
+     nullif(trim(coalesce(v_m.content, '')), ''),
+     v_m.job_id, v_m.request_id,
+     v_m.attachment_path, v_m.attachment_type,
      v_reason, nullif(trim(coalesce(p_detail, '')), ''))
   on conflict (message_id, reporter_id) do nothing
   returning id into v_id;

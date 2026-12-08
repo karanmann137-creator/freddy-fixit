@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import { ensureUiStyles } from "./ui/uiStyles";
 import { Ic } from "@/components/Ic";
+import FadeImg from "@/components/FadeImg";
+import { Sk } from "@/components/Skeleton";
 import { REPORT_REASONS, reportMessage, blockUser, liveJobsWith } from "@/lib/abuse";
 
 /**
@@ -26,9 +28,22 @@ import { REPORT_REASONS, reportMessage, blockUser, liveJobsWith } from "@/lib/ab
  * Reporting and blocking are independent on purpose: a report with no block is
  * the common case ("someone should look at this"), and `block_user()` never
  * refuses, so an unticked box is never a silent failure to protect anyone.
+ *
+ * ⚠️ `attachment` IS NOT OPTIONAL DECORATION — A PHOTO IS THE COMMON REPORT.
+ * Chat media is not a separate kind of content here: it is a `messages` row
+ * carrying `attachment_path`, and a photo sent on its own has `content = ''`.
+ * So the confirm block, which existed only for `excerpt`, rendered NOTHING for
+ * exactly the message people most want to report — the sheet asked "what was
+ * wrong with it?" about a blank. Presence of the prop means there is an
+ * attachment; a missing `url` inside it means the signed URL has not landed
+ * yet, which is a spinner, never a reason to pretend there is no picture.
+ * The caller passes the URL it has ALREADY signed for the bubble, so opening
+ * this sheet mints nothing and cannot fail on its own. The server snapshots the
+ * PATH, never this URL — signatures last an hour and the admin reads the row
+ * days later.
  */
 export default function ReportMessage({
-  messageId, senderId, senderName, excerpt, onClose, onDone, onBlocked,
+  messageId, senderId, senderName, excerpt, attachment, onClose, onDone, onBlocked,
 }: {
   messageId: string;
   /** The person who sent it. null when it cannot be resolved — hides the block option. */
@@ -36,6 +51,11 @@ export default function ReportMessage({
   senderName?: string | null;
   /** What they said, for the person to confirm they are reporting the right thing. */
   excerpt?: string | null;
+  /**
+   * Present iff the message carries media. `url` is the caller's already-signed
+   * URL and may be absent while it is being minted; `type` is 'image' | 'video'.
+   */
+  attachment?: { url?: string | null; type?: string | null } | null;
   onClose: () => void;
   /** Called with the sentence to show in the chat once the sheet closes. */
   onDone: (notice: string) => void;
@@ -133,13 +153,43 @@ export default function ReportMessage({
           A person at Freddy Fix It reads every report. Nothing is sent to {who} about it.
         </div>
 
-        {!!excerpt?.trim() && (
+        {/* What you are reporting. The media comes first, in the order it sits in
+            the bubble, so the person recognises the message rather than having to
+            match a caption to a picture. */}
+        {(!!excerpt?.trim() || !!attachment) && (
           <div style={{
-            fontSize: ".82rem", lineHeight: 1.55, color: "rgba(var(--ff-muted), .85)",
             background: "rgba(var(--ff-fg), .05)", borderLeft: "3px solid rgba(var(--ff-danger-rgb), .5)",
             borderRadius: "6px", padding: ".55rem .7rem", marginBottom: "1.1rem",
-            whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto",
-          }}>{excerpt.trim().slice(0, 400)}</div>
+          }}>
+            {!!attachment && (
+              <div style={{ marginBottom: excerpt?.trim() ? ".45rem" : 0 }}>
+                {attachment.url
+                  ? (attachment.type === "video"
+                      ? <video src={attachment.url} controls playsInline
+                          style={{ maxWidth: "100%", maxHeight: 180, borderRadius: 6, display: "block" }} />
+                      : <FadeImg src={attachment.url} alt="The attachment you are reporting"
+                          style={{ maxWidth: "100%", maxHeight: 180, borderRadius: 6, display: "block" }} />)
+                  // Still being signed. A skeleton the rough shape of the picture,
+                  // never an empty space: the person has to be able to tell that
+                  // the attachment is part of what they are about to send.
+                  : <div aria-busy="true">
+                      <span className="ff-sr-only">Loading the attachment</span>
+                      <Sk w={160} h={110} r={6} />
+                    </div>}
+              </div>
+            )}
+            {!!excerpt?.trim() && (
+              <div style={{
+                fontSize: ".82rem", lineHeight: 1.55, color: "rgba(var(--ff-muted), .85)",
+                whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto",
+              }}>{excerpt.trim().slice(0, 400)}</div>
+            )}
+            {!excerpt?.trim() && !!attachment && (
+              <div style={{ fontSize: ".74rem", color: "rgba(var(--ff-muted), .55)", marginTop: "var(--ff-s1)" }}>
+                {attachment.type === "video" ? "A video with no message." : "A photo with no message."}
+              </div>
+            )}
+          </div>
         )}
 
         <div style={{ marginBottom: "1rem" }}>

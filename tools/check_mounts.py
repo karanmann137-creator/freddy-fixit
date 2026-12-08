@@ -172,6 +172,14 @@ INVARIANTS = {
         # stage plan, its funding state and a frozen (disputed) stage can be
         # read at all. See the ClientDashboard entry for the failure shape.
         "<MilestonePanel",
+        # 2026-12-07: the ONE place a reported photo is signed. The tabs hold no
+        # state, so AdminFlaggedTab cannot sign for itself -- this call is the
+        # whole supply. Drop it and every path stays `undefined` forever, which
+        # the tab renders as a skeleton: a report row that loads, looks busy and
+        # never resolves, on the one surface whose entire job is to show the
+        # admin WHAT was sent. No error, no empty state, and the row is right
+        # about everything except the evidence.
+        "createSignedUrls",
     ],
     # 2026-11-09: the same lockout one surface further in. The admin-message
     # edge fn asks admin_action_allowed(), so once the 12-hour window lapses it
@@ -315,8 +323,24 @@ INVARIANTS = {
     # either -- JobChat after a bid is accepted, BidChat before. Guideline 1.2
     # wants the affordance wherever user-generated content appears, so half of
     # it is a failed review, not a partial pass.
-    "src/components/JobChat.tsx": ["<ReportMessage"],
-    "src/components/BidChat.tsx": ["<ReportMessage"],
+    #
+    # 2026-12-07, same day, one layer in: `attachment=` is needled alongside the
+    # mount because the prop is OPTIONAL and a photo-only message carries
+    # `content = ''`. Drop it and the sheet still opens, the reasons still work,
+    # the report still lands -- it just asks "what was wrong with it?" above an
+    # empty box, and the server then snapshots a report with no evidence in it.
+    # Every layer reports success at the only thing it measures. That is the
+    # exact bug this ship was opened to fix, and nothing but this line stops it
+    # coming back.
+    "src/components/JobChat.tsx": ["<ReportMessage", "attachment="],
+    "src/components/BidChat.tsx": ["<ReportMessage", "attachment="],
+    # The admin end of the same evidence. A report row with no <ReportedMedia>
+    # renders cleanly and reads as "they reported a message that had no text in
+    # it" -- a sentence that is false and unfalsifiable from the screen. The
+    # three outcomes it keeps apart (signed / asked-and-refused / not asked yet)
+    # are why it is a component and not an <img>: collapsing the middle two is
+    # how a deleted bid thread's unreadable object would pass for no object.
+    "src/pages/admin/AdminFlaggedTab.tsx": ["<ReportedMedia"],
     # The other half of the same obligation, and the quieter one. A block is
     # enforced server-side by `messages_block_guard`, so dropping this mount
     # does not un-block anybody -- it strands them. The block keeps biting, the
