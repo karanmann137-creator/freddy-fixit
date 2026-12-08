@@ -309,11 +309,15 @@ $function$;
 CREATE OR REPLACE FUNCTION public.admin_anon_reachable_guards()
  RETURNS TABLE(fn text, args text, anon_execute boolean, public_grant boolean, guard_line text)
  LANGUAGE plpgsql
- SECURITY DEFINER
+ STABLE SECURITY DEFINER
  SET search_path TO 'public', 'extensions', 'pg_temp'
 AS $function$
 begin
-  perform public.admin_guard();
+  -- Was admin_guard(). This is the null-unsafe-guard sweep; it must stay
+  -- runnable during a mailer fault. See the file header.
+  if not public.is_admin() then
+    raise exception 'Not authorized';
+  end if;
   return query
   select p.proname::text,
          pg_catalog.pg_get_function_identity_arguments(p.oid),
@@ -534,11 +538,14 @@ $function$;
 CREATE OR REPLACE FUNCTION public.admin_dispatch_log(p_request_id uuid DEFAULT NULL::uuid, p_limit integer DEFAULT 200)
  RETURNS TABLE(request_id uuid, service text, contractor_id uuid, company text, ok boolean, status_code integer, error text, reserved boolean, sent_at text)
  LANGUAGE plpgsql
- SECURITY DEFINER
+ STABLE SECURITY DEFINER
  SET search_path TO 'public', 'extensions', 'pg_temp'
 AS $function$
 begin
-  perform public.admin_guard();
+  -- Was admin_guard(). A read does not owe a sign-in code; see the file header.
+  if not public.is_admin() then
+    raise exception 'Not authorized';
+  end if;
   return query
   select d.request_id,
          cr.service_needed,
