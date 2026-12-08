@@ -2,21 +2,22 @@ import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { compressImage } from "@/lib/imageCompress";
 import FadeImg from "@/components/FadeImg";
+import { AREAS } from "@/lib/calgaryAreas";
+import { WORK_TYPES } from "@/lib/contractorTrades";
 
 // Editors for the profile fields we moved OFF the fast-track signup
 // ("Name + specialties only"). A contractor who signed up quickly finishes
 // here: service area, trade + credentials, and verification documents.
 // Availability has its own editor lower on the profile tab.
-
-const AREAS = ["NW", "NE", "SW", "SE", "Downtown / Beltline", "Airdrie", "Cochrane", "Chestermere"];
-
-const WORK_TYPES = [
-  { id: "regulated",     label: "Regulated trade",             sub: "Electrical, gas, plumbing, HVAC — needs a provincial certificate" },
-  { id: "skilled",       label: "Skilled trade",               sub: "Carpentry, drywall, painting, flooring, roofing, concrete, appliance install" },
-  { id: "handyman",      label: "General handyman & repairs",  sub: "Multi-skill repairs and small jobs around the home" },
-  { id: "moving",        label: "Moving, assembly & delivery", sub: "Furniture & appliance moving, assembly, hauling — no trade licence needed" },
-  { id: "home_services", label: "Cleaning, yard & seasonal",   sub: "Cleaning, landscaping, snow removal, gutters" },
-];
+//
+// AREAS and WORK_TYPES are imported, not declared. Both were local copies and
+// both were WRONG in the way a copy goes wrong: the AREAS lift that moved the
+// onboarding and client lists into `calgaryAreas.ts` missed this file entirely,
+// and the WORK_TYPES copy here held `label` + `sub` but NOT `licence` /
+// `insurance` — so this is the screen a fast-track contractor finishes their
+// profile on, collecting credentials while holding no idea which of them were
+// mandatory. The note under "Licensing & insurance" below is what that costs,
+// and it is the same sentence the onboarding form shows for the same choice.
 
 const DOC_LABELS: Record<string, string> = {
   insurance: "Proof of liability insurance",
@@ -43,6 +44,9 @@ export default function ContractorProfileCompletion({
   const [area, setArea] = useState<string[]>(contractor?.service_area ?? []);
   const [companyName, setCompanyName] = useState<string>(contractor?.company_name ?? "");
   const [workType, setWorkType] = useState<string>(contractor?.work_type ?? "");
+  // The chosen row, or undefined for an unset / unrecognised `work_type`.
+  // Undefined renders no credential note at all rather than guessing at one.
+  const wt = WORK_TYPES.find(w => w.id === workType);
   const [licensed, setLicensed] = useState<boolean>(!!contractor?.licensed);
   const [licenseNumber, setLicenseNumber] = useState<string>(contractor?.license_number ?? "");
   const [hasInsurance, setHasInsurance] = useState<boolean>(!!contractor?.has_liability_insurance);
@@ -234,6 +238,19 @@ export default function ContractorProfileCompletion({
       {/* Credentials */}
       <div {...sect(GAP_ANCHORS.credentials)}>
         <span style={lbl}>Licensing & insurance</span>
+        {/* Which of the two is actually demanded depends entirely on the work
+            type picked above, and until this file shared WORK_TYPES it could
+            not say. Same three sentences as the onboarding form — one copy of
+            the answer, reached from both screens. */}
+        {wt && (
+          <p style={{ fontSize: ".76rem", color: "rgba(var(--ff-muted), .6)", lineHeight: 1.6, margin: "0 0 .8rem" }}>
+            {wt.licence === "required"
+              ? "This is a regulated trade in Alberta — we'll ask for your provincial trade licence and proof of liability insurance."
+              : wt.licence === "optional"
+                ? "No provincial trade licence is required to sign up. Liability insurance is expected for this kind of work; a trade certificate is optional but helps you stand out."
+                : "No trade licence is required for this kind of work. Liability insurance is recommended — it protects you and reassures clients — but it's optional and you can add it later."}
+          </p>
+        )}
         {checkRow(licensed, setLicensed, "I hold a provincial trade licence")}
         {licensed && <input style={{ ...inp, marginBottom: ".8rem" }} placeholder="Licence number" value={licenseNumber} onChange={e => setLicenseNumber(e.target.value)} />}
         {checkRow(hasInsurance, setHasInsurance, "I carry liability insurance")}

@@ -232,7 +232,17 @@ INVARIANTS = {
     # emails already sent and into the app's claimed-domain list; neither can be
     # changed after the fact. It is also the one path the mobile app may claim,
     # so a rename here silently breaks deep links in a shipped binary.
-    "src/App.tsx": ["<ChatWidget", "<GoogleReviewModal", "<FinishSignupBanner", "<ScrollToTop", "<TermsSheet", '"/app/return/:kind"', '"/auth/confirm"'],
+    # 2026-12-08: `/delete-account` and `/support` are the two URLs typed into
+    # the App Store and Play Store listings. Same membership argument and the
+    # same disguise as the two above -- the catch-all is `<Redirect to="/" />`,
+    # so losing either one serves the marketing homepage, 200 OK, with no 404,
+    # no error and nothing in any log. What earns them a needle rather than
+    # trust in the tree is WHO hits them: a store reviewer opening a dead
+    # Support URL fails the whole submission, and `/delete-account` dying shows
+    # somebody who came to delete their account a page asking them to get a
+    # quote instead. Neither path can be changed once a listing is live, so the
+    # needle is the PATH, not the component name.
+    "src/App.tsx": ["<ChatWidget", "<GoogleReviewModal", "<FinishSignupBanner", "<ScrollToTop", "<TermsSheet", '"/app/return/:kind"', '"/auth/confirm"', '"/delete-account"', '"/support"'],
     # 2026-11-16: the terms gate on the signing path, needled twice because it
     # guards two sibling functions -- contractorSign and clientSign -- and an
     # asymmetric guard between siblings is the bug shape that bit AuthCallback's

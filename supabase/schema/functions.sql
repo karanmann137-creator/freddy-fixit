@@ -1,9 +1,9 @@
--- GENERATED from the live database on 2026-12-07. Do not edit by hand and do not apply.
+-- GENERATED from the live database on 2026-12-08. Do not edit by hand and do not apply.
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
 
--- 272 functions in schema public
+-- 274 functions in schema public
 
 -- _accept_bid_internal(p_bid_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public._accept_bid_internal(p_bid_id uuid)
@@ -328,10 +328,10 @@ begin
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public'
-    and p.prosecdef                                   -- DEFINER removes RLS as the backstop
+    and p.prosecdef
     and has_function_privilege('anon', p.oid, 'EXECUTE')
     and p.prosrc ~ 'auth\.uid\(\)'
-    and p.prosrc !~ 'auth\.uid\(\)\s+is\s+(not\s+)?null'   -- no null test anywhere
+    and p.prosrc !~ 'auth\.uid\(\)\s+is\s+(not\s+)?null'
     and p.prosrc ~ '(<>|!=|=)\s*auth\.uid\(\)|auth\.uid\(\)\s*(<>|!=|=)'
   order by p.proname;
 end $function$;
@@ -865,8 +865,7 @@ AS $function$
   -- Open first, then newest. The queue is a worklist, not a log.
   order by (r.resolved_at is null) desc, r.created_at desc
   limit greatest(1, least(coalesce(p_limit, 100), 500));
-$function$
-;
+$function$;
 
 -- admin_list_messages(p_limit integer)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_list_messages(p_limit integer DEFAULT 100)
@@ -1250,8 +1249,7 @@ begin
 
   return jsonb_build_object('ok', true, 'outcome', v_outcome);
 end;
-$function$
-;
+$function$;
 
 -- admin_review_agent_action(p_action_id uuid, p_approve boolean, p_payload jsonb)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_review_agent_action(p_action_id uuid, p_approve boolean, p_payload jsonb DEFAULT NULL::jsonb)
@@ -2441,8 +2439,7 @@ begin
       || 'We have let Freddy Fix It know so someone can help.'
     else null end);
 end;
-$function$
-;
+$function$;
 
 -- budget_grade(p_budget_mid numeric, p_benchmark numeric)   grants: {=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.budget_grade(p_budget_mid numeric, p_benchmark numeric)
@@ -3930,7 +3927,8 @@ begin
         'Content-Type',  'application/json',
         'Authorization', 'Bearer ' || v_anon
       ),
-      body    := jsonb_build_object('event', p_event, 'id', p_id)
+      body    := jsonb_build_object('event', p_event, 'id', p_id),
+      timeout_milliseconds := 15000
     );
   exception when others then
     raise warning 'admin-alert enqueue failed (%): %', p_event, sqlerrm;
@@ -5791,8 +5789,7 @@ begin
 
   return null;
 end;
-$function$
-;
+$function$;
 
 -- messages_block_guard()   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.messages_block_guard()
@@ -5845,8 +5842,7 @@ begin
 
   return new;
 end;
-$function$
-;
+$function$;
 
 -- mfa_disable()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.mfa_disable()
@@ -6166,8 +6162,7 @@ AS $function$
   left join public.profiles p on p.id = b.blocked_id
   where b.blocker_id = auth.uid() and auth.uid() is not null
   order by b.created_at desc;
-$function$
-;
+$function$;
 
 -- my_conversations()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.my_conversations()
@@ -6534,6 +6529,29 @@ CREATE OR REPLACE FUNCTION public.outreach_gap_threshold()
  SET search_path TO 'public', 'pg_temp'
 AS $function$ select 6 $function$;
 
+-- owner_alert_is_new(p_user_id uuid, p_type text, p_body text, p_heartbeat interval)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.owner_alert_is_new(p_user_id uuid, p_type text, p_body text, p_heartbeat interval DEFAULT '7 days'::interval)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+begin
+  return not exists (
+    select 1 from public.notifications
+     where user_id = p_user_id
+       and type    = p_type
+       and created_at > now() - p_heartbeat
+       and md5(coalesce(body, '')) = md5(coalesce(p_body, ''))
+  );
+exception when others then
+  -- A THROTTLE FAILS OPEN. A throttle that silences an alert because of its own
+  -- bug is worse than a duplicate email, so any error here means "send it".
+  raise warning 'owner_alert_is_new failed, sending anyway: %', sqlerrm;
+  return true;
+end;
+$function$;
+
 -- owner_daily_digest(p_send boolean)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.owner_daily_digest(p_send boolean DEFAULT true)
  RETURNS text
@@ -6672,6 +6690,49 @@ begin
 exception when others then
   -- Never let the digest break cron; the health check is the backstop.
   raise warning 'owner_daily_digest failed: %', sqlerrm;
+  return 'error: ' || sqlerrm;
+end;
+$function$;
+
+-- owner_daily_digest_cron()   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.owner_daily_digest_cron()
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_text  text;
+  v_title text;
+  v_body  text;
+  v_admin uuid;
+begin
+  -- p_send => false: compute and return the digest, send nothing. The sentinel
+  -- strings are the function's own two non-digest returns.
+  v_text := public.owner_daily_digest(false);
+
+  if v_text is null
+     or v_text like 'nothing needs the owner today%'
+     or v_text like 'error:%' then
+    return coalesce(v_text, 'null');
+  end if;
+
+  -- owner_daily_digest returns v_title || E'\n' || v_body, and the title is one
+  -- of three literals with no newline in it, so the first line IS the title.
+  v_title := split_part(v_text, E'\n', 1);
+  v_body  := substr(v_text, length(v_title) + 2);
+
+  for v_admin in select id from public.profiles where role = 'admin' loop
+    if public.owner_alert_is_new(v_admin, 'owner_digest', v_body, interval '7 days') then
+      perform public._notify(v_admin, 'owner_digest', v_title, v_body, null);
+    end if;
+  end loop;
+
+  return v_text;
+exception when others then
+  -- Matches the digest's own posture: never break cron. The health alert is the
+  -- backstop, and it has its own emitter.
+  raise warning 'owner_daily_digest_cron failed: %', sqlerrm;
   return 'error: ' || sqlerrm;
 end;
 $function$;
@@ -6869,6 +6930,9 @@ declare
   v_ag_stale   int;
   v_ag_err     int;
   v_ag_names   text;
+  v_rep_open   int;
+  v_rep_stale  int;
+  v_blk_live   int;
 begin
   check_name := 'fee_rate_sane';
   ok := (v_rate is not null and v_rate >= 0 and v_rate < 0.20);
@@ -7058,6 +7122,55 @@ begin
               when v_ag_err > 0 then v_ag_on || ' sweep(s) running, but ' || v_ag_err
                    || ' run(s) errored in the last 7 days - see agent_runs.error'
               else v_ag_on || ' sweep(s) running on schedule'
+            end;
+  return next;
+  -- (12) The abuse queue. App Store guideline 1.2 asks for a report mechanism AND a
+  -- timely response, and `report_message` already emails every admin the moment a
+  -- report lands -- but a 200 from the mailer proves handoff, never that anybody
+  -- acted, which is the same gap `no_stuck_signups` exists to cover for auth mail.
+  -- This is the only layer that can see a report nobody picked up.
+  --
+  -- Self-clearing three ways, which is the membership rule for a new check: zero
+  -- reports ever is green, a report less than 24h old is green (it is not late yet),
+  -- and resolving the last one turns it green again. It can therefore never settle
+  -- into the permanently-red state that teaches the owner to skip the whole report.
+  select count(*) filter (where r.resolved_at is null),
+         count(*) filter (where r.resolved_at is null
+                            and r.created_at < now() - interval '24 hours')
+    into v_rep_open, v_rep_stale
+  from public.message_reports r;
+
+  -- A block between two people with a job under way. `block_user` never refuses one
+  -- -- being able to block is the guideline -- so this is the row that puts the
+  -- consequence in front of a human: the thread is shut while the work, the
+  -- agreement and any held money all carry on. Stage list kept in step with
+  -- LIVE_JOB_STAGES in src/lib/jobStage.ts.
+  select count(*) into v_blk_live
+  from public.jobs j
+  where j.status in ('assigned','scheduled','in_progress','pending_confirmation')
+    and j.contractor_id is not null
+    and exists (select 1 from public.user_blocks b
+                 where (b.blocker_id = j.client_id     and b.blocked_id = j.contractor_id)
+                    or (b.blocker_id = j.contractor_id and b.blocked_id = j.client_id));
+
+  check_name := 'abuse_queue_clear';
+  ok := (v_rep_stale = 0 and v_blk_live = 0);
+  detail := case
+              when v_rep_stale = 0 and v_blk_live = 0 and v_rep_open = 0
+                then 'no reported messages waiting'
+              when v_rep_stale = 0 and v_blk_live = 0
+                then v_rep_open || ' reported message(s) open, none over 24h old'
+              else trim(both ' ' from
+                     case when v_rep_stale > 0 then v_rep_stale
+                          || ' reported message(s) have been open over 24 hours. '
+                          || 'Apple requires a timely response to a report, and the '
+                          || 'person who sent it has been told we were notified. '
+                          || 'Admin dashboard, Flagged tab. ' else '' end
+                  || case when v_blk_live > 0 then v_blk_live
+                          || ' live job(s) have a block between the client and the '
+                          || 'pro, so they cannot message each other while the work '
+                          || 'and the held money carry on. Someone has to call them.'
+                     else '' end)
             end;
   return next;
 end $function$;
@@ -8055,8 +8168,7 @@ begin
 
   return jsonb_build_object('ok', true, 'id', v_id, 'already', false);
 end;
-$function$
-;
+$function$;
 
 -- repost_job(p_job_id uuid)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.repost_job(p_job_id uuid)
@@ -8378,22 +8490,32 @@ declare
   v_body  text;
   v_admin uuid;
   v_esc   text := 'skipped';
+  v_has_admin boolean;
 begin
+  -- admin_can_act has two branches and only ONE of them is worth an email.
+  -- "NO account has role=admin" is a catastrophe. "the two-step window lapsed" is
+  -- the normal resting state between sign-ins -- it reopens the instant a code is
+  -- entered -- so as an alert it is red by construction, and it emailed the owner
+  -- the byte-identical alert every day from 2026-11-25 to 2026-12-08 while he could
+  -- sign in perfectly well. A gate that cries wolf is a gate someone learns to skip.
+  -- Decided on STATE (is there an admin account?), never on the wording of detail.
+  -- The check itself still reports both branches; only the EMAIL is filtered.
+  select exists(select 1 from profiles where role = 'admin') into v_has_admin;
+
   select count(*) filter (where not ok),
          string_agg(check_name || ': ' || detail, E'\n') filter (where not ok)
     into v_fail, v_body
-  from platform_health_check();
+  from platform_health_check()
+  where not (check_name = 'admin_can_act' and v_has_admin);
 
-  -- The generic alert runs FIRST, because it dedupes on "any health_alert row in
-  -- the last 20 hours" and the escalation writes health_alert rows too. Running
-  -- it second would let the escalation mute the very check that summoned it.
+  -- Dedupe is on the CONTENT now, not on "any health_alert row in the last 20
+  -- hours", so the escalation's own health_alert rows can no longer mute this one
+  -- -- their body differs. FIRST-ness is kept anyway: it costs nothing and the old
+  -- reason for it was real. An unchanged report resurfaces weekly (the heartbeat);
+  -- a changed report sends on the very next run.
   if coalesce(v_fail, 0) > 0 then
     for v_admin in select id from profiles where role = 'admin' loop
-      if not exists (
-        select 1 from notifications
-        where user_id = v_admin and type = 'health_alert'
-          and created_at > now() - interval '20 hours'
-      ) then
+      if public.owner_alert_is_new(v_admin, 'health_alert', v_body, interval '7 days') then
         perform _notify(
           v_admin, 'health_alert',
           'Platform health: ' || v_fail || ' check(s) failing',
@@ -10533,8 +10655,7 @@ begin
   -- for "not blocked" and that is the state they are in.
   return jsonb_build_object('ok', true);
 end;
-$function$
-;
+$function$;
 
 -- update_client_request(p_request_id uuid, p_service text, p_schedule text, p_location text, p_description text)   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.update_client_request(p_request_id uuid, p_service text, p_schedule text, p_location text, p_description text)

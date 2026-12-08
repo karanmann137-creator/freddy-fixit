@@ -2,15 +2,15 @@ import { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
 import { Ic } from "@/components/Ic";
 import { validatePhone } from "@/lib/emailValidation";
+import { WORK_TYPES } from "@/lib/contractorTrades";
 
-// Trade options must match the contractor onboarding list (ContractorOnboarding.tsx).
-const WORK_TYPES = [
-  { id: "regulated",     label: "Regulated trade (electrical, gas, plumbing, HVAC)" },
-  { id: "skilled",       label: "Skilled trade (carpentry, painting, flooring…)" },
-  { id: "handyman",      label: "General handyman & repairs" },
-  { id: "moving",        label: "Moving, assembly & delivery" },
-  { id: "home_services", label: "Cleaning, yard & seasonal" },
-];
+// WORK_TYPES is imported from `src/lib/contractorTrades.ts`. The copy that used
+// to sit here carried the comment "must match the contractor onboarding list" —
+// which is the whole argument for not keeping a second copy of it. It held
+// labels only, so this screen could offer the five choices while knowing
+// nothing about which credentials each one demands. The `<select>` below reads
+// `w.short`, the one-line spelling of each row, so the options render exactly
+// the text they always have.
 
 type Role = "client" | "contractor" | "admin";
 
@@ -155,7 +155,7 @@ export default function ProfileBar({ role, onSaved }: { role: Role; onSaved?: ()
                   <label style={lbl}>Primary trade</label>
                   <select style={inp} value={form.workType} onChange={e => setF("workType", e.target.value)}>
                     <option value="">Select…</option>
-                    {WORK_TYPES.map(w => <option key={w.id} value={w.id}>{w.label}</option>)}
+                    {WORK_TYPES.map(w => <option key={w.id} value={w.id}>{w.short}</option>)}
                   </select>
                 </div>
               </>

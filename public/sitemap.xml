@@ -6,6 +6,8 @@
   <url><loc>https://freddyfixit.ca/contractor-onboarding</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://freddyfixit.ca/about</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://freddyfixit.ca/homeowner-protection-promise</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://freddyfixit.ca/support</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://freddyfixit.ca/delete-account</loc><changefreq>yearly</changefreq><priority>0.3</priority></url>
   <url><loc>https://freddyfixit.ca/blog</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
   <url><loc>https://freddyfixit.ca/blog/freddy-fix-it-vs-homestars-vs-jiffy-calgary</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://freddyfixit.ca/blog/handyman-costs-calgary-2026</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>

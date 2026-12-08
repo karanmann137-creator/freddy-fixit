@@ -1,4 +1,4 @@
--- GENERATED from the live database on 2026-12-07. Do not edit by hand and do not apply.
+-- GENERATED from the live database on 2026-12-08. Do not edit by hand and do not apply.
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
@@ -1624,7 +1624,7 @@ CREATE TRIGGER ui_dismissals_cap_guard BEFORE INSERT ON public.ui_dismissals FOR
 --   meta-lead-scout  [43 */2 * * *]  active=True  select public.kick_meta_lead_scout();
 --   newsletter-client  [0 16 * * 4]  active=True  select public.kick_newsletter('client')
 --   newsletter-contractor  [0 16 * * 2]  active=True  select public.kick_newsletter('contractor')
---   owner-daily-digest  [12 14 * * *]  active=True  select public.owner_daily_digest();
+--   owner-daily-digest  [12 14 * * *]  active=True  select public.owner_daily_digest_cron();
 --   platform-health-check  [0 15 * * *]  active=True  select public.run_platform_health_check();
 --   prune-rate-limits  [17 4 * * *]  active=True  select public.prune_rate_limit_hits();
 --   reconcile-payouts  [*/15 * * * *]  active=True  select public.kick_reconcile_payouts();

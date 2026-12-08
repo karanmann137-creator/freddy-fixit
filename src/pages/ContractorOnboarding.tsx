@@ -16,34 +16,15 @@ import TrustNumbers from "@/components/TrustNumbers";
 import ServicePicker from "@/components/ServicePicker";
 import VoiceDictate from "@/components/VoiceDictate";
 import { AREAS, areasFromPostal, isPostalCode } from "@/lib/calgaryAreas";
-import { validateEmail, validatePhone, fmtPhone } from "@/lib/emailValidation";
+import { validateEmail, validatePhone, fmtPhone, namesFromEmail } from "@/lib/emailValidation";
+import { SPECIALTIES, WORK_TYPES } from "@/lib/contractorTrades";
 
-const SPECIALTIES = [
-  { iconName: "wrench", label: "General Repairs" },
-  { iconName: "pipe", label: "Plumbing" },
-  { iconName: "zap", label: "Electrical" },
-  { iconName: "thermometer", label: "HVAC" },
-  { iconName: "hammer", label: "Carpentry" },
-  { iconName: "paint-roller", label: "Painting" },
-  { iconName: "layers", label: "Drywall" },
-  { iconName: "layers", label: "Flooring / Tile" },
-  { iconName: "circle-dashed", label: "Tire Swap / Rotation" },
-  { iconName: "car", label: "Oil Change" },
-  { iconName: "battery", label: "Battery / Brakes" },
-  { iconName: "car", label: "Vehicle Maintenance" },
-  { iconName: "tree", label: "Landscaping" },
-  { iconName: "snowflake", label: "Snow Removal" },
-  { iconName: "cloud-rain", label: "Gutters" },
-  { iconName: "door", label: "Windows & Doors" },
-  { iconName: "building", label: "Siding & Roofing" },
-  { iconName: "garage-door", label: "Garage" },
-  { iconName: "trowel", label: "Concrete / Masonry" },
-  { iconName: "wind", label: "Air Conditioning" },
-  { iconName: "sparkles", label: "Cleaning Services" },
-  { iconName: "key", label: "Locksmith" },
-  { iconName: "refrigerator", label: "Appliance Repair / Install" },
-  { iconName: "sun", label: "Solar" },
-];
+// SPECIALTIES and WORK_TYPES are imported from `src/lib/contractorTrades.ts`,
+// not declared here. Same argument as AREAS below, and the same outcome: both
+// existed in more than one file, and the WORK_TYPES copies had already drifted
+// — only this one carried `licence`/`insurance`, so the profile-completion
+// screen collected credentials without knowing which were mandatory. The
+// shared module is React-free so the mobile app imports it unchanged.
 
 // AREAS is imported from `src/lib/calgaryAreas.ts`, not declared here. It used
 // to be a local copy, which meant the contractor side and the client side each
@@ -51,18 +32,6 @@ const SPECIALTIES = [
 // matched against the other by every matcher on the platform. Two copies of a
 // list that MUST agree is a drift waiting to happen, and a drift here shows up
 // as jobs quietly never reaching a pro rather than as an error.
-
-// Primary work classification. This decides which credentials we actually
-// require: only regulated trades (electrical, gas, plumbing, HVAC) need a
-// provincial licence; for moving/assembly/cleaning a licence isn't required
-// and insurance is recommended rather than mandatory.
-const WORK_TYPES = [
-  { id:"regulated",     label:"Regulated trade",             sub:"Electrical, gas, plumbing, HVAC — needs a provincial certificate", licence:"required",    insurance:"required"    },
-  { id:"skilled",       label:"Skilled trade",               sub:"Carpentry, drywall, painting, flooring, roofing, concrete, appliance install", licence:"optional", insurance:"required" },
-  { id:"handyman",      label:"General handyman & repairs",  sub:"Multi-skill repairs and small jobs around the home",               licence:"optional",    insurance:"recommended" },
-  { id:"moving",        label:"Moving, assembly & delivery", sub:"Furniture & appliance moving, assembly, hauling — no trade licence needed", licence:"none", insurance:"recommended" },
-  { id:"home_services", label:"Cleaning, yard & seasonal",   sub:"Cleaning, landscaping, snow removal, gutters",                     licence:"none",        insurance:"recommended" },
-];
 
 // Five steps, same eight steps' worth of information. Related questions were
 // merged onto one screen rather than dropped — an earlier "sign up now, finish
@@ -82,16 +51,10 @@ const STEP_TITLES = ["Let's start with the basics", "Tell us what you do", "Set 
 
 type DocFiles = { insurance: File|null; wcb: File|null; certification: File|null; gov_id: File|null };
 
-// Guess first/last name from an email address ("mike.taylor84@…" → Mike Taylor).
-// Only used to PREFILL empty fields — always editable, never overwrites typing.
-function namesFromEmail(email: string): { first: string; last: string } {
-  const local = (email.split("@")[0] || "").replace(/\d+/g, "");
-  const parts = local.split(/[._\-+]+/).filter(p => p.length > 1);
-  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-  return { first: parts[0] ? cap(parts[0]) : "", last: parts[1] ? cap(parts[1]) : "" };
-}
-
-// Format a North-American phone as the user types: 403-555-0100.
+// `namesFromEmail` is imported from `src/lib/emailValidation.ts`. The copy that
+// used to sit here was the WORSE of the two that existed: it had no single-word
+// fallback, so `freddy@x.ca` signing up as a contractor got an empty name box
+// while the same address signing up as a client got "Freddy".
 
 export default function ContractorOnboarding() {
   const [, setLocation] = useLocation();

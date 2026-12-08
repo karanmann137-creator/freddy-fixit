@@ -19,7 +19,7 @@ import OAuthButtons from "@/components/OAuthButtons";
 import { AREAS, areaToken, areasFromPostal, formatApproxLocation, fsaOf, isPostalCode, normalizePostal } from "@/lib/calgaryAreas";
 import ServicePicker from "@/components/ServicePicker";
 import BudgetPicker from "@/components/BudgetPicker";
-import { validateEmail, validatePhone, fmtPhone } from "@/lib/emailValidation";
+import { validateEmail, validatePhone, fmtPhone, namesFromEmail } from "@/lib/emailValidation";
 import { stashReferralCode, stashedReferralCode, applyReferralAtSignup } from "@/lib/referralCode";
 import { stashTermsConsent, redeemStashedTermsConsent } from "@/lib/terms";
 import WaitlistForm from "@/components/WaitlistForm";
@@ -151,18 +151,10 @@ function stashedRefCode(): string {
   } catch { return ""; }
 }
 
-// Derive a display name from the email local-part so clients don't have to type
-// their name (reduces last-step drop-off). "alex.johnson@x.com" -> Alex / Johnson.
-function namesFromEmail(email: string): { first: string; last: string } {
-  const localRaw = (email.split("@")[0] || "");
-  const local = localRaw.replace(/\d+/g, "");
-  const parts = local.split(/[._\-+]+/).filter(pt => pt.length > 1);
-  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-  let first = parts[0] ? cap(parts[0]) : "";
-  const last = parts[1] ? cap(parts[1]) : "";
-  if (!first) { const fallback = (localRaw.replace(/[^A-Za-z]/g, "") || localRaw); first = fallback ? cap(fallback) : ""; }
-  return { first, last };
-}
+// `namesFromEmail` is imported from `@/lib/emailValidation`. This file held the
+// better of the two copies that existed — it is the one that moved, unchanged —
+// and it now serves the contractor form too, which had been missing the
+// single-word fallback.
 
 /**
  * "What happens next" — ONE renderer, mounted on BOTH terminal screens.

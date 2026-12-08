@@ -103,3 +103,31 @@ export function fmtPhone(v: string) {
   if (d.length <= 6) return d.slice(0,3) + "-" + d.slice(3);
   return d.slice(0,3) + "-" + d.slice(3,6) + "-" + d.slice(6);
 }
+
+/**
+ * Guess a first and last name from an email local part, to PRE-FILL a name box
+ * the person can then correct. "jane.doe42@x.ca" → {first:"Jane", last:"Doe"}.
+ *
+ * It lived in both ClientOnboarding.tsx and ContractorOnboarding.tsx and the two
+ * had drifted: only the client copy had the single-word fallback below, so a
+ * `freddy@x.ca` signing up as a contractor got an empty name box while the same
+ * address signing up as a client got "Freddy". This is the client copy — the
+ * strictly better of the two — and it now serves both. Lives here beside
+ * `validateEmail` because the input it reads is an email and every caller
+ * already imports from this module.
+ *
+ * It is a GUESS and must never be treated as the person's name. Both callers
+ * put it in an editable field; nothing should write it straight to `profiles`.
+ */
+export function namesFromEmail(email: string): { first: string; last: string } {
+  const localRaw = (email.split("@")[0] || "");
+  const local = localRaw.replace(/\d+/g, "");
+  const parts = local.split(/[._\-+]+/).filter(pt => pt.length > 1);
+  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  let first = parts[0] ? cap(parts[0]) : "";
+  const last = parts[1] ? cap(parts[1]) : "";
+  // Single-word locals ("freddy", "f1x1t") split into nothing usable above.
+  // Strip to letters and use the whole thing rather than showing an empty box.
+  if (!first) { const fallback = (localRaw.replace(/[^A-Za-z]/g, "") || localRaw); first = fallback ? cap(fallback) : ""; }
+  return { first, last };
+}

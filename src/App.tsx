@@ -47,6 +47,11 @@ const ContractorProfile    = lazy(() => import("@/pages/ContractorProfile"));
 const UserAgreement        = lazy(() => import("@/pages/UserAgreement"));
 const PrivacyPolicy        = lazy(() => import("@/pages/PrivacyPolicy"));
 const ProtectionPromise    = lazy(() => import("@/pages/ProtectionPromise"));
+// The two public pages the app-store listings point at. Named *Page / Support
+// to stay clear of `src/components/DeleteAccount.tsx`, which is the signed-in
+// BUTTON these pages describe — two different things with one obvious name.
+const DeleteAccountPage    = lazy(() => import("@/pages/DeleteAccountPage"));
+const Support              = lazy(() => import("@/pages/Support"));
 const Blog                 = lazy(() => import("@/pages/Blog"));
 const BlogPost             = lazy(() => import("@/pages/BlogPost"));
 const GetQuote             = lazy(() => import("@/pages/GetQuote"));
@@ -421,6 +426,17 @@ export default function App() {
       <Route path="/user-agreement" component={UserAgreement} />
       <Route path="/privacy-policy" component={PrivacyPolicy} />
       <Route path="/homeowner-protection-promise" component={ProtectionPromise} />
+      {/* The two URLs the App Store and Play Store listings point at, and the
+          reason both MUST be public: a reviewer opens them cold, from a
+          browser, with no account. Apple rejects a listing whose only
+          account-deletion route is behind a login wall, and a Support URL that
+          404s fails review outright. Both are needled in check_mounts.py —
+          the catch-all below is `<Redirect to="/" />`, so losing either route
+          serves the marketing homepage, 200 OK, to a store reviewer or to
+          somebody trying to delete their account. No 404, no error, nothing in
+          any log. */}
+      <Route path="/delete-account" component={DeleteAccountPage} />
+      <Route path="/support" component={Support} />
       <Route path="/blog" component={Blog} />
       <Route path="/blog/:slug" component={BlogPost} />
       <Route path="/services" component={ServicesIndex} />

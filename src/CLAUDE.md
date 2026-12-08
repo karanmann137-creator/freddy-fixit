@@ -24,7 +24,6 @@ Internal: `/ui-lab` — every `components/ui/` primitive against the real tokens
 - `pages/ClientDashboard.tsx` — loads profile+requests in parallel, then contractor+job (job query embeds `messages(*)`). Realtime 🔔. "+ New Request" → `/client-onboarding`.
 - `pages/ContractorDashboard.tsx` — embedded select avoids N+1; earnings stats read DB-maintained `contractor.total_earned` / `total_jobs` (single source of truth, not recomputed).
 - `pages/AdminDashboard.tsx` — requests/contractors/jobs tabs with **range-based pagination** (20/page; reloads on page change). Approve/Deactivate call `admin_set_contractor_status` RPC. Shows a **re-signup warning** on contractor cards (hashes the contractor's email/phone/name and matches `deleted_account_flags` where `was_poor`; hashing helpers must stay byte-identical to the `delete-account` edge fn).
-- `pages/BrowseContractors.tsx` — reads `get_contractor_directory()` RPC (replaces old contractor_directory view; SECURITY DEFINER, contact-free columns).
 - `components/DeleteAccount.tsx` — danger-zone card + typed-"DELETE" modal → `supabase.functions.invoke("delete-account")` → signOut + redirect. Surfaces the function's JSON `error` body (e.g. active-job block).
 - `components/RequestPhotoQuote.tsx` — photo/quote widget for an existing request (not a new-request entry point).
 - `components/TopNav.tsx` — nav + realtime notifications bell. Wrapped in `.ff-on-dark` so it stays navy in light mode; paints its background only once scrolled (`ff-nav-lifted`).
@@ -42,12 +41,23 @@ These exist specifically so a second copy doesn't drift. Check here before writi
 - `lib/notificationRoutes.ts` — `noteTarget(type, jobId, dashboardPath)`; unknown types fall back to the dashboard root.
 - `lib/imageCompress.ts` — `compressImage(file, profile)`; **every failure path returns the ORIGINAL file**.
 - `lib/platformStatus.ts`, `lib/servicePricing.ts` — already session-cached with the same module-level `cache` + `inflight` pattern as `myProfile`.
+- `lib/contractorTrades.ts` — `WORK_TYPES` (+ `workType`, `licenceRequired`, `insuranceRequired`) and `SPECIALTIES` / `SPECIALTY_LABELS`: the contractor-side trade vocabulary and the one answer to which credentials a work type demands. React-free and supabase-free so the mobile app imports it unchanged. See *Service categories* and *Work types* below before editing a label.
+- `lib/calgaryAreas.ts` — `AREAS` (the eight zones) + the postal helpers. Both sides of the match derive zones from here, or a job quietly never reaches a pro.
+- `lib/emailValidation.ts` — `validateEmail` (typo'd-domain suggestions), `validatePhone`, `fmtPhone`, and `namesFromEmail`, which is a **guess** used only to pre-fill an editable box and must never be written straight to `profiles`.
 - `lib/jobRules.ts` — the pure job predicates (`photosMissing`, `addressMissing`, `canRemoveRequest`, `canWithdraw`, `autopayNoteText`, the client's fee-inclusive total/balance). Pure on purpose: the mobile app syncs it. Old component files re-export them.
 - Also: `chatParse.ts`, `chatUnread.ts`, `jobCode.ts`, `recurrence.ts`, `checklistTemplates.ts`, `stripeRequirements.ts`, `contractCopy.ts`, `contractorGuide.ts`, `blogDb.tsx`, `analytics.ts`, `respTime.ts`, `reviewPrompt.ts`.
 
 ## Service categories — keep these in sync
-Canonical list = `ContractorOnboarding.tsx` `SPECIALTIES` (stored in `contractors.specialties`). `BrowseContractors.tsx` `CATEGORIES` **must match these strings exactly** (filter uses exact array containment). `Home.tsx` `SERVICES` and `ClientOnboarding.tsx` `SERVICES` carry their own (sometimes reworded) variants + extras like "Other". Adding a category = edit all four.
-Current set: General Repairs, Plumbing, Electrical, HVAC, Carpentry, Painting, Drywall, Flooring / Tile, Tire Swap / Rotation, Oil Change, Battery / Brakes, Vehicle Maintenance, Landscaping, Snow Removal, Gutters, Windows & Doors, Siding & Roofing, Garage, Air Conditioning, Cleaning Services.
+**Canonical contractor-side list = `lib/contractorTrades.ts` `SPECIALTIES`** — ONE copy, imported by every screen a pro picks a trade on. It used to be declared in `ContractorOnboarding.tsx`, and this section used to say "edit all four", naming `BrowseContractors.tsx` `CATEGORIES` as one of them. **That file no longer exists** and `CATEGORIES` exists nowhere in `src/` — a dead file a stale doc vouches for is worse than either alone, which is why the line is gone rather than softened.
+
+⚠️ **The labels are a STORED vocabulary, not a menu.** They are written verbatim into `contractors.specialties` and resolved by the `service_specialty_map` **table** in Postgres, which is the single source of truth for all three matchers. So renaming one is a **DATA migration**, never an edit to the module alone: existing rows keep the old string, and a specialty that maps to nothing reaches **NOBODY**, with no error and no empty state. Check `public.trade_reach(service)` first and add the `service_specialty_map` row in the same ship.
+
+`Home.tsx` `SERVICES`, `ClientOnboarding.tsx` `SERVICES` and `ServiceLanding.tsx` are the **client-facing** vocabulary and are deliberately separate: they carry reworded SEO copy, a slug-keyed `Record`, and extras like "Other". They are not a fourth copy of this list and must not be merged into it.
+
+Current set: General Repairs, Plumbing, Electrical, HVAC, Carpentry, Painting, Drywall, Flooring / Tile, Tire Swap / Rotation, Oil Change, Battery / Brakes, Vehicle Maintenance, Landscaping, Snow Removal, Gutters, Windows & Doors, Siding & Roofing, Garage, Concrete / Masonry, Air Conditioning, Cleaning Services, Locksmith, Appliance Repair / Install, Solar.
+
+## Work types — one copy, and it decides what we demand
+`lib/contractorTrades.ts` `WORK_TYPES` carries `licence` and `insurance` per row, so it is **the answer to "which credentials does this work actually require?"**, not just a label list. It was declared three times (`ContractorOnboarding`, `ProfileBar`, `ContractorProfileCompletion`) and the three had drifted: only the onboarding copy had the credential fields, so the profile-completion screen collected licence and insurance answers while holding no idea which were mandatory. Use `licenceRequired(id)` / `insuranceRequired(id)` — both answer **TRUE for an unknown id**, the strict direction. `workType(id)` returns `undefined` rather than defaulting, because a stored `work_type` we don't recognise means the vocabulary changed under existing rows and silently reading it as "handyman" would relax the rules for the row we understand least.
 
 ## Conventions
 - Privileged writes go through RPCs / edge functions, not direct table writes (e.g. status changes, bids, deletion). Reads use `supabase.from(...)`.

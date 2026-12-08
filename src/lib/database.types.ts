@@ -10,6 +10,12 @@
 // it has a DEFAULT) and sms_kick_verify is new. Both are service_role-only -- the browser
 // cannot call either and typecheck does not enforce grants, so these entries exist so a
 // future caller is described correctly, not because src/ calls them today.
+// Hand-patched 2026-12-08, same way and for the same reason, for the two functions the
+// 20261208_quiet_repeat_owner_emails migration added: owner_alert_is_new (the content-keyed
+// alert throttle) and owner_daily_digest_cron. Both are service_role-only, so the browser
+// cannot call either; the entries exist so a future caller is described correctly.
+// `interval` has no precedent in this file -- owner_alert_is_new.p_heartbeat is the only
+// interval argument in the schema -- and the generator types it `unknown`.
 // One post-processing step: every RPC argument also accepts null, because Postgres
 // does and the app passes null deliberately (omitting an argument instead would
 // change which function signature PostgREST resolves).
@@ -3858,7 +3864,17 @@ export type Database = {
       }
       outbound_paused: { Args: never; Returns: boolean }
       outreach_gap_threshold: { Args: never; Returns: number }
+      owner_alert_is_new: {
+        Args: {
+          p_body: string | null
+          p_heartbeat?: unknown
+          p_type: string | null
+          p_user_id: string | null
+        }
+        Returns: boolean
+      }
       owner_daily_digest: { Args: { p_send?: boolean }; Returns: string }
+      owner_daily_digest_cron: { Args: never; Returns: string }
       photo_rules_start: { Args: never; Returns: string }
       place_bid: {
         Args: {

@@ -21,6 +21,10 @@ const HIDE_ON = [
   "/login", "/auth", "/update-password",
   "/client-success", "/contractor-success",
   "/user-agreement", "/privacy-policy", "/homeowner-protection-promise",
+  // The two store-listing pages. /delete-account especially: a bar urging
+  // somebody to finish setting up an account, pinned to the bottom of the page
+  // that explains how to delete one, reads as either a joke or a dark pattern.
+  "/delete-account", "/support",
 ];
 
 export default function FinishSignupBanner() {

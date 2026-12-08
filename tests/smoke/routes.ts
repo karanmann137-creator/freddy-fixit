@@ -43,6 +43,13 @@ export const PUBLIC_ROUTES: SmokeRoute[] = [
   { path: "/user-agreement",                component: "UserAgreement", must: ["user agreement"] },
   { path: "/privacy-policy",                component: "PrivacyPolicy", must: ["privacy policy"] },
   { path: "/homeowner-protection-promise",  component: "ProtectionPromise", must: ["protection promise"] },
+  // The two store-listing URLs. These two carry a `must` for a reason the other
+  // entries do not: the catch-all route redirects to "/", so a lost route here
+  // returns 200 with an <h1> and would pass every other assertion in this file
+  // while serving the marketing homepage to a store reviewer. The substring is
+  // what distinguishes "the page loaded" from "something loaded".
+  { path: "/delete-account",                component: "DeleteAccountPage", must: ["delete your account"] },
+  { path: "/support",                       component: "Support", must: ["support"] },
   { path: "/blog",                          component: "Blog" },
   { path: "/services",                      component: "ServicesIndex", must: ["services"] },
   { path: "/for-contractors",               component: "ForContractors" },
