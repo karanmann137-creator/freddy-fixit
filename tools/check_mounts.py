@@ -299,6 +299,33 @@ INVARIANTS = {
     # The contractor half of the same 2026-11-20 move -- see the TrustNumbers
     # note on ClientOnboarding above for why a dropped mount here is silent.
     "src/pages/ContractorOnboarding.tsx": ["<TrustNumbers"],
+    # 2026-12-07: the report/block affordances, built for App Store guideline
+    # 1.2. These are the clearest membership cases added since TrustNumbers,
+    # because a chat with no <ReportMessage> is a chat that WORKS: the thread
+    # still renders, the composer still sends, every message still shows its
+    # author and timestamp, typecheck is clean and the build is clean. The only
+    # symptom is that the one control a person has for "this message is abusive"
+    # is gone -- and there is no second surface anywhere in the product that can
+    # report a message, so nothing else can notice on their behalf. The absence
+    # does not surface as a bug report either: somebody being harassed does not
+    # file a ticket saying the flag button is missing, they leave.
+    #
+    # Needled on both chats and not just one, because the two are separate
+    # components with separate mounts and a reported message can originate in
+    # either -- JobChat after a bid is accepted, BidChat before. Guideline 1.2
+    # wants the affordance wherever user-generated content appears, so half of
+    # it is a failed review, not a partial pass.
+    "src/components/JobChat.tsx": ["<ReportMessage"],
+    "src/components/BidChat.tsx": ["<ReportMessage"],
+    # The other half of the same obligation, and the quieter one. A block is
+    # enforced server-side by `messages_block_guard`, so dropping this mount
+    # does not un-block anybody -- it strands them. The block keeps biting, the
+    # blocked person keeps being unable to message, and the one screen that
+    # lists who you have blocked and offers the undo is simply absent from
+    # Settings. There is no error, no empty state, and nothing in the data to
+    # find afterwards: `user_blocks` looks identical whether or not the person
+    # can see it. An irreversible-by-accident block is worse than no block.
+    "src/components/SettingsModal.tsx": ["<BlockedPeople />"],
 }
 
 # Needles that must appear a MINIMUM number of times rather than at least once.

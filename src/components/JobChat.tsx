@@ -8,6 +8,8 @@ import { jobCode } from "@/lib/jobCode";
 import { Ic, type IconName } from "@/components/Ic";
 import FadeImg from "@/components/FadeImg";
 import { Sk } from "@/components/Skeleton";
+import ReportMessage from "@/components/ReportMessage";
+import { messageBlockState, jobCounterparty, type BlockState } from "@/lib/abuse";
 
 type Msg = {
   id: string; job_id: string; sender_id: string; content: string; created_at: string;
@@ -130,6 +132,76 @@ export default function JobChat({
 
   useEffect(() => { setLocalJob(job); }, [job]);
 
+  /**
+   * WHO THIS CONVERSATION IS WITH, AND WHETHER IT IS STILL OPEN (guideline 1.2).
+   *
+   * `other` is null for an admin looking in and null before the job row has
+   * loaded — both are "no counterparty for YOU", so no block question gets
+   * asked and no unblock control is offered, rather than either being pointed
+   * at a guess. `jobCounterparty` is the one implementation of that question,
+   * shared with every other reader.
+   *
+   * The composer is shut by `messageBlockState`, which asks
+   * `message_block_reason()` — the SAME predicate `messages_block_guard` asks
+   * on INSERT — so the reason shown here and the reason enforced in Postgres
+   * cannot drift, and nothing branches on a server error's wording.
+   *
+   * ⚠️ A FAILED CHECK IS NOT AN OPEN THREAD. `unknown` shuts the composer and
+   * offers a re-check; the alternative is letting someone type a paragraph into
+   * a RAISE.
+   */
+  const other = jobCounterparty(localJob, meId);
+  const [block, setBlock] = useState<BlockState>({ kind: "open" });
+  const [checking, setChecking] = useState(false);
+  const [reportMsg, setReportMsg] = useState<Msg | null>(null);
+
+  useEffect(() => {
+    if (!other) { setBlock({ kind: "open" }); return; }
+    let cancelled = false;
+    void messageBlockState(other).then(s => { if (!cancelled) setBlock(s); });
+    return () => { cancelled = true; };
+  }, [other]);
+
+  const recheckBlock = () => {
+    if (!other || checking) return;
+    setChecking(true);
+    void messageBlockState(other).then(s => { setBlock(s); setChecking(false); });
+  };
+
+  /**
+   * ONE lock, read by the guard inside `send()` AND by the render branches.
+   *
+   * `readOnly` is the caller's own closure (job finished, payout lock, admin
+   * looking in); a block is ours. Both shut the same composer, so they collapse
+   * into `locked` rather than into two conditions that can disagree about
+   * whether a message may be written — the exact defect the comment inside
+   * `send()` was written about.
+   *
+   * `shutReason` / `shutAction` fall straight through to the caller's props
+   * when the thread is open, so nothing about the existing read-only behaviour
+   * changes. When we are the ones shutting it:
+   *   - blocked BY ME → a button into Settings, where `BlockedPeople` undoes it.
+   *     A reason with no control is as bad as a control that can't succeed.
+   *   - blocked by THEM → the quiet grey line and NO action. There is nothing
+   *     the viewer can clear, and the server's wording deliberately never tells
+   *     the blocked party it was a personal act, so we must not add a button
+   *     that implies it.
+   *   - unknown → a re-check. Not an open thread, and not a dead end either.
+   */
+  const locked = readOnly || block.kind !== "open";
+  const shutReason: string | undefined =
+    block.kind === "blocked" ? block.reason
+    : block.kind === "unknown" ? "We couldn't check whether this conversation is still open, so messaging is paused."
+    : closedReason;
+  const shutAction: { label: string; onClick: () => void } | null =
+    block.kind === "blocked"
+      ? (block.byMe
+        ? { label: "Open Settings to unblock", onClick: () => { onClose(); window.dispatchEvent(new CustomEvent("ff:open-settings")); } }
+        : null)
+      : block.kind === "unknown"
+      ? { label: checking ? "Checking…" : "Check again", onClick: recheckBlock }
+      : (closedAction ?? null);
+
   // Sign any attachment paths we don't already have a URL for.
   const signMissing = async (msgs: Msg[]) => {
     const paths = msgs.map(m => m.attachment_path).filter((p): p is string => !!p);
@@ -239,7 +311,9 @@ export default function JobChat({
     // makes it a property of the layout rather than of the rule. Now that a
     // read-only thread can be re-opened by a condition that clears (the payout
     // lock), the guard belongs on the one function that writes a message.
-    if (readOnly) return;
+    // `locked` also carries the block, so a blocked thread cannot be sent into
+    // by a stale render — and the INSERT trigger refuses it regardless.
+    if (locked) return;
     if (!content && !pending) return;
     setSending(true);
     setErr("");
@@ -330,7 +404,7 @@ export default function JobChat({
   };
 
   const j = localJob;
-  const canAct = !readOnly && role !== "admin";
+  const canAct = !locked && role !== "admin";
   const showOnMyWay = canAct && role === "contractor" && j?.status === "scheduled" && !j?.on_my_way_at;
   const showConfirmTime = canAct && role === "client" && j?.status === "scheduled" && !!j?.scheduled_at && !j?.client_confirmed_visit_at;
   const canSend = (!!input.trim() || !!pending) && !sending;
@@ -530,10 +604,34 @@ export default function JobChat({
                     )}
                     {m.content}
                   </div>
+                  {/* Timestamp, and the report affordance (App Store guideline
+                      1.2). It sits on the message rather than on the thread
+                      because a report is about something that was SAID, and
+                      `ReportMessage` takes the sender off the message row —
+                      which is also what limits blocking to people who have
+                      actually messaged you. Only on the other side's messages:
+                      reporting your own is meaningless, and an admin reading a
+                      thread is the person reports go TO. */}
                   <div style={{
-                    marginTop: ".18rem", fontSize: ".68rem", color: "rgba(var(--ff-muted), .45)",
+                    marginTop: ".18rem", display: "flex", alignItems: "center", gap: "var(--ff-s2)",
+                    fontSize: ".68rem", color: "rgba(var(--ff-muted), .45)",
                     padding: "0 .2rem",
-                  }}>{messageTime(m.created_at)}</div>
+                  }}>
+                    <span>{messageTime(m.created_at)}</span>
+                    {!mine && role !== "admin" && (
+                      <button
+                        onClick={() => setReportMsg(m)}
+                        aria-label="Report this message"
+                        style={{
+                          display: "inline-flex", alignItems: "center", gap: "var(--ff-s1)",
+                          background: "none", border: "none", padding: "var(--ff-s1) var(--ff-s2)",
+                          margin: "calc(-1 * var(--ff-s1)) calc(-1 * var(--ff-s2))",
+                          color: "rgba(var(--ff-muted), .45)", cursor: "pointer",
+                          fontFamily: "inherit", fontSize: ".68rem",
+                        }}
+                      ><Ic name="flag" size={10} />Report</button>
+                    )}
+                  </div>
                   {blocked && (
                     <div style={{
                       maxWidth: "78%", marginTop: "var(--ff-s1)",
@@ -550,34 +648,18 @@ export default function JobChat({
           <div ref={bottomRef} />
         </div>
 
-        {/* Input or closed notice */}
-        {readOnly && closedAction && role !== "admin" ? (
-          <div style={{
-            padding: "1rem 1.25rem", borderTop: "1px solid rgba(var(--ff-accent-rgb), .45)",
-            background: "rgba(var(--ff-accent-rgb), .12)",
-          }}>
-            <div style={{ display: "flex", alignItems: "center", gap: ".4rem", fontFamily: "'Bebas Neue',sans-serif", letterSpacing: ".04em", fontSize: "1.05rem", color: "var(--ff-c10)", marginBottom: ".35rem" }}>
-              <Ic name="alert-triangle" size={15} />MESSAGING IS LOCKED
-            </div>
-            <div style={{ fontSize: ".85rem", color: "var(--ff-text)", lineHeight: 1.55, marginBottom: "var(--ff-s3)" }}>
-              {closedReason ?? "This conversation is locked."}
-            </div>
-            <button
-              onClick={closedAction.onClick}
-              style={{ width: "100%", padding: ".75rem 1rem", background: "var(--ff-c10)", color: "#fff", border: "none", borderRadius: "10px", fontFamily: "'Bebas Neue',sans-serif", letterSpacing: ".05em", fontSize: "1rem", cursor: "pointer" }}
-            >{closedAction.label}</button>
-          </div>
-        ) : readOnly ? (
-          <div style={{
-            padding: "1rem 1.25rem", borderTop: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)",
-            fontSize: ".82rem", color: "rgba(var(--ff-muted), .5)", textAlign: "center",
-          }}>
-            {role === "admin"
-              ? "Read-only — you're viewing this conversation as an admin."
-              : (closedReason ?? "This job is finished, so messaging is closed.")}
-          </div>
-        ) : (
-          <div style={{ borderTop: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)" }}>
+        {/* ⚠️ THE BANNERS SIT ABOVE THE THREE BRANCHES, NOT INSIDE THE COMPOSER.
+            They used to live inside the composer branch, which was fine while
+            the only way to lock a thread came from the caller. A block is
+            different: it is set BY the action whose result the banner reports,
+            so the composer unmounts in the same render that `notice` is set and
+            "Reported, and they're blocked. Your messages are closed" was
+            written into a branch that had just stopped rendering. The
+            confirmation vanished at exactly the moment it mattered most. */}
+        {/* No borderTop here on purpose: whichever branch renders BELOW carries
+            one, and putting a rule on both drew a double hairline. */}
+        {(err || notice) && (
+          <div>
             {err && (
               <div style={{
                 padding: ".55rem 1rem", fontSize: ".78rem", color: "#fca5a5",
@@ -590,7 +672,37 @@ export default function JobChat({
                 background: "rgba(34,197,94,.08)", lineHeight: 1.55,
               }}>{notice}</div>
             )}
+          </div>
+        )}
 
+        {/* Input or closed notice */}
+        {locked && shutAction && role !== "admin" ? (
+          <div style={{
+            padding: "1rem 1.25rem", borderTop: "1px solid rgba(var(--ff-accent-rgb), .45)",
+            background: "rgba(var(--ff-accent-rgb), .12)",
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: ".4rem", fontFamily: "'Bebas Neue',sans-serif", letterSpacing: ".04em", fontSize: "1.05rem", color: "var(--ff-c10)", marginBottom: ".35rem" }}>
+              <Ic name="alert-triangle" size={15} />MESSAGING IS LOCKED
+            </div>
+            <div style={{ fontSize: ".85rem", color: "var(--ff-text)", lineHeight: 1.55, marginBottom: "var(--ff-s3)" }}>
+              {shutReason ?? "This conversation is locked."}
+            </div>
+            <button
+              onClick={shutAction.onClick}
+              style={{ width: "100%", padding: ".75rem 1rem", minHeight: 48, background: "var(--ff-c10)", color: "#fff", border: "none", borderRadius: "10px", fontFamily: "'Bebas Neue',sans-serif", letterSpacing: ".05em", fontSize: "1rem", cursor: "pointer" }}
+            >{shutAction.label}</button>
+          </div>
+        ) : locked ? (
+          <div style={{
+            padding: "1rem 1.25rem", borderTop: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)",
+            fontSize: ".82rem", color: "rgba(var(--ff-muted), .5)", textAlign: "center",
+          }}>
+            {role === "admin"
+              ? "Read-only — you're viewing this conversation as an admin."
+              : (shutReason ?? "This job is finished, so messaging is closed.")}
+          </div>
+        ) : (
+          <div style={{ borderTop: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)" }}>
             {/* Safe quick actions. Nothing here moves money or closes a job —
                 those stay on the job card with their confirm dialogs. */}
             <div style={{
@@ -717,6 +829,26 @@ export default function JobChat({
               >{sending ? "…" : "Send"}</button>
             </div>
           </div>
+        )}
+
+        {/* MOUNTED INSIDE THE PANEL, NOT BESIDE IT, AND THAT IS LOAD-BEARING:
+            the drawer's own scrim carries onClick={onClose}, so a click on the
+            report sheet's scrim would bubble up and close the whole chat behind
+            it. This div stops propagation. The sheet is position:fixed, so
+            sitting inside the panel costs it nothing in layout.
+
+            `onBlocked` re-asks the predicate rather than assuming a shape —
+            the composer then shuts through the same `messageBlockState` path
+            as every other close, so there is one way a thread gets locked. */}
+        {reportMsg && (
+          <ReportMessage
+            messageId={reportMsg.id}
+            senderId={reportMsg.sender_id}
+            excerpt={reportMsg.content}
+            onClose={() => setReportMsg(null)}
+            onDone={n => { setErr(""); setNotice(n); }}
+            onBlocked={() => { if (other) void messageBlockState(other).then(setBlock); }}
+          />
         )}
       </div>
     </div>

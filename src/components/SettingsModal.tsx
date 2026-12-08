@@ -2,6 +2,7 @@ import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import DeleteAccount from "@/components/DeleteAccount";
 import TwoStepPanel from "@/components/TwoStepPanel";
+import BlockedPeople from "@/components/BlockedPeople";
 import ReferralCard from "@/components/ReferralCard";
 import {
   getTheme, setTheme, getTextScale, setTextScale,
@@ -138,6 +139,13 @@ export function SettingsPanel({ role }: { role: Role }) {
       {role && (
         <>
           <TwoStepPanel />
+
+          {/* The way back out of a block (App Store guideline 1.2). It renders
+              NOTHING unless there is something blocked or the read failed, so
+              it costs a person who has never blocked anyone no space at all —
+              see BlockedPeople.tsx for why that is safe. Chat tells a blocker
+              they can undo it "in Settings", and this is that. */}
+          <BlockedPeople />
 
           <div style={card}>
             <p style={sectionTitle}>Payment method</p>

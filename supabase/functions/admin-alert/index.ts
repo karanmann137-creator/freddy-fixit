@@ -2,6 +2,7 @@
 // Emails the platform admin (hello@freddyfixit.ca) when something worth knowing happens:
 //   - new_contractor  → a contractor signed up (or finished their profile)
 //   - new_job         → a client posted a new job request
+//   - message_report  → someone reported a message (App Store guideline 1.2)
 // Fired fire-and-forget from Postgres triggers via net.http_post (anon bearer).
 // verify_jwt = false (called by the DB, not an end user). No user data is trusted for auth;
 // the function only reads (via service role) and emails a fixed internal address.
@@ -123,6 +124,85 @@ serve(async (req) => {
         ${desc ? `<p style="margin:.75rem 0 0;"><strong style="color:#9aa4bf;">Details:</strong><br>${esc(desc.slice(0, 600))}</p>` : ""}
       `);
       await sendEmail("New job posted — " + (r?.service_needed || "Freddy Fix It"), html);
+      return new Response(JSON.stringify({ ok: true }), { headers: { ...cors, "Content-Type": "application/json" } });
+    }
+
+    // Someone reported a message. This is the PUSH half of guideline 1.2: the report
+    // itself is a row anyone can find in the Flagged tab, but Apple asks for a report
+    // mechanism AND a timely response, and the Agents tab already proved that a badge on
+    // a tab nobody opens is not a surface (14 findings raised, 11 expired unread).
+    // The matching PULL half is platform_health_check() check 12 `abuse_queue_clear`,
+    // because a 200 from Resend proves handoff and never that anybody acted.
+    if (event === "message_report") {
+      const id = String(body?.id || "");
+      // Read the report row directly rather than through admin_list_message_reports():
+      // that RPC is is_admin()-gated and this function holds a service-role client with
+      // no auth.uid(), so the guard would be false and it would return nothing.
+      const { data: r } = id
+        ? await admin.from("message_reports")
+            .select("reason,detail,message_content,reporter_id,reported_id,job_id,request_id,created_at")
+            .eq("id", id).maybeSingle()
+        : { data: null } as any;
+      if (!r) {
+        // A report id we cannot read is not an error worth a 500 — the row may have been
+        // resolved and the alert is advisory. Say so and stop, rather than emailing a
+        // blank card that looks like a bug in the report button.
+        console.error("admin-alert: message_report id not found:", id);
+        return new Response(JSON.stringify({ ok: false, error: "report not found" }),
+          { status: 404, headers: { ...cors, "Content-Type": "application/json" } });
+      }
+      const reporter = r.reporter_id ? await lookupPerson(r.reporter_id) : { email: null, name: "", phone: null };
+      const reported = r.reported_id ? await lookupPerson(r.reported_id) : { email: null, name: "", phone: null };
+
+      // The one fact that decides whether this needs a phone call today: is there work
+      // under way between these two people? Stage list kept in step with LIVE_JOB_STAGES
+      // in src/lib/jobStage.ts and with health check 12.
+      let live = 0;
+      if (r.reporter_id && r.reported_id) {
+        const { data: lj } = await admin.from("jobs")
+          .select("id,client_id,contractor_id,status")
+          .in("status", ["assigned", "scheduled", "in_progress", "pending_confirmation"]);
+        live = (lj ?? []).filter((j: any) =>
+          (j.client_id === r.reporter_id && j.contractor_id === r.reported_id) ||
+          (j.client_id === r.reported_id && j.contractor_id === r.reporter_id)).length;
+      }
+
+      let service = "";
+      const reqId = r.request_id ?? null;
+      if (reqId) {
+        const { data: cr } = await admin.from("client_requests")
+          .select("service_needed").eq("id", reqId).maybeSingle();
+        service = String(cr?.service_needed || "");
+      } else if (r.job_id) {
+        const { data: j } = await admin.from("jobs")
+          .select("request_id").eq("id", r.job_id).maybeSingle();
+        if (j?.request_id) {
+          const { data: cr } = await admin.from("client_requests")
+            .select("service_needed").eq("id", j.request_id).maybeSingle();
+          service = String(cr?.service_needed || "");
+        }
+      }
+
+      const quoted = String(r.message_content || "").slice(0, 1200);
+      const html = wrap(`
+        <p style="font-size:16px;">A message has been <strong>reported</strong>.</p>
+        ${row("Reason", String(r.reason || "").replace(/_/g, " "))}
+        ${row("What they added", r.detail)}
+        ${live > 0 ? `<p style="margin:.75rem 0;padding:.75rem;border-radius:8px;background:rgba(234,107,20,.15);border-left:3px solid #ea6b14;"><strong>${live} job(s) under way between these two.</strong> If either of them blocks the other, their messages close while the work, the agreement and any money held all carry on — somebody has to call them.</p>` : ""}
+        ${quoted ? `<p style="margin:.75rem 0 0;"><strong style="color:#9aa4bf;">The message:</strong></p>
+        <div style="white-space:pre-wrap;font-size:14px;line-height:1.6;background:rgba(240,244,255,.05);border-left:3px solid rgba(239,68,68,.5);border-radius:6px;padding:.6rem .75rem;">${esc(quoted)}</div>` : ""}
+        <p style="margin:1rem 0 .25rem;color:#9aa4bf;"><strong>Reported by</strong></p>
+        ${row("Name", reporter.name)}
+        ${row("Email", reporter.email)}
+        ${row("Phone", reporter.phone)}
+        <p style="margin:1rem 0 .25rem;color:#9aa4bf;"><strong>Who sent it</strong></p>
+        ${row("Name", reported.name)}
+        ${row("Email", reported.email)}
+        ${row("Phone", reported.phone)}
+        ${row("Job", service)}
+        <p style="margin-top:1rem;color:#9aa4bf;">Resolve it in the admin dashboard, Flagged tab. The person who reported it has been told we were notified, and the health check turns red if it is still open in 24 hours.</p>
+      `);
+      await sendEmail("Message reported — " + String(r.reason || "").replace(/_/g, " "), html);
       return new Response(JSON.stringify({ ok: true }), { headers: { ...cors, "Content-Type": "application/json" } });
     }
 

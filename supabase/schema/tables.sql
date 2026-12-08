@@ -1,9 +1,9 @@
--- GENERATED from the live database on 2026-12-02. Do not edit by hand and do not apply.
+-- GENERATED from the live database on 2026-12-07. Do not edit by hand and do not apply.
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
 
--- 60 tables in schema public
+-- 62 tables in schema public
 
 -- table admin_audit_log   (RLS on)
 --   id  bigint  not null  default nextval('admin_audit_log_id_seq'::regclass)
@@ -457,6 +457,22 @@
 --   user_id  uuid  not null
 --   last_read_at  timestamp with time zone  not null  default now()
 
+-- table message_reports   (RLS on)
+--   id  uuid  not null  default gen_random_uuid()
+--   message_id  uuid  not null
+--   reporter_id  uuid  not null
+--   reported_id  uuid
+--   message_content  text
+--   job_id  uuid
+--   request_id  uuid
+--   reason  text  not null
+--   detail  text
+--   created_at  timestamp with time zone  not null  default now()
+--   resolved_at  timestamp with time zone
+--   resolved_by  uuid
+--   outcome  text
+--   resolution  text
+
 -- table messages   (RLS on)
 --   id  uuid  not null  default gen_random_uuid()
 --   job_id  uuid
@@ -763,6 +779,12 @@
 --   key  text  not null
 --   dismissed_at  timestamp with time zone  not null  default now()
 
+-- table user_blocks   (RLS on)
+--   blocker_id  uuid  not null
+--   blocked_id  uuid  not null
+--   created_at  timestamp with time zone  not null  default now()
+--   reason  text
+
 -- table user_mfa   (RLS on)
 --   user_id  uuid  not null
 --   enabled  boolean  not null  default false
@@ -876,6 +898,9 @@
 --   message_reads.message_reads_job_id_fkey: FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
 --   message_reads.message_reads_pkey: PRIMARY KEY (job_id, user_id)
 --   message_reads.message_reads_user_id_fkey: FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE
+--   message_reports.message_reports_outcome_check: CHECK ((outcome = ANY (ARRAY['actioned'::text, 'dismissed'::text])))
+--   message_reports.message_reports_pkey: PRIMARY KEY (id)
+--   message_reports.message_reports_reason_check: CHECK ((reason = ANY (ARRAY['harassment'::text, 'scam'::text, 'off_platform'::text, 'spam'::text, 'inappropriate'::text, 'other'::text])))
 --   messages.messages_job_id_fkey: FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
 --   messages.messages_one_thread: CHECK ((((job_id IS NOT NULL) <> (request_id IS NOT NULL)) AND ((request_id IS NULL) OR (thread_contractor_id IS NOT NULL))))
 --   messages.messages_pkey: PRIMARY KEY (id)
@@ -962,6 +987,10 @@
 --   ui_dismissals.ui_dismissals_key_len: CHECK (((length(key) >= 1) AND (length(key) <= 80)))
 --   ui_dismissals.ui_dismissals_pkey: PRIMARY KEY (user_id, key)
 --   ui_dismissals.ui_dismissals_user_id_fkey: FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
+--   user_blocks.user_blocks_blocked_id_fkey: FOREIGN KEY (blocked_id) REFERENCES profiles(id) ON DELETE CASCADE
+--   user_blocks.user_blocks_blocker_id_fkey: FOREIGN KEY (blocker_id) REFERENCES profiles(id) ON DELETE CASCADE
+--   user_blocks.user_blocks_not_self: CHECK ((blocker_id <> blocked_id))
+--   user_blocks.user_blocks_pkey: PRIMARY KEY (blocker_id, blocked_id)
 --   user_mfa.user_mfa_pkey: PRIMARY KEY (user_id)
 --   user_mfa.user_mfa_user_id_fkey: FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
 --   waitlist.waitlist_pkey: PRIMARY KEY (id)
@@ -1059,6 +1088,10 @@ CREATE INDEX jobs_underfunded_idx ON public.jobs USING btree (payment_status) WH
 CREATE UNIQUE INDEX message_email_log_pkey ON public.message_email_log USING btree (job_id, recipient_id);
 CREATE UNIQUE INDEX message_reads_pkey ON public.message_reads USING btree (job_id, user_id);
 CREATE INDEX message_reads_user_idx ON public.message_reads USING btree (user_id);
+CREATE UNIQUE INDEX message_reports_message_reporter_key ON public.message_reports USING btree (message_id, reporter_id);
+CREATE INDEX message_reports_open_idx ON public.message_reports USING btree (created_at DESC) WHERE (resolved_at IS NULL);
+CREATE UNIQUE INDEX message_reports_pkey ON public.message_reports USING btree (id);
+CREATE INDEX message_reports_reported_idx ON public.message_reports USING btree (reported_id, created_at DESC);
 CREATE INDEX messages_blocked_idx ON public.messages USING btree (created_at DESC) WHERE blocked;
 CREATE INDEX messages_job_id_idx ON public.messages USING btree (job_id);
 CREATE UNIQUE INDEX messages_pkey ON public.messages USING btree (id);
@@ -1129,6 +1162,8 @@ CREATE UNIQUE INDEX terms_acceptances_pkey ON public.terms_acceptances USING btr
 CREATE INDEX terms_acceptances_user_idx ON public.terms_acceptances USING btree (user_id, accepted_at DESC);
 CREATE UNIQUE INDEX terms_acceptances_user_version_key ON public.terms_acceptances USING btree (user_id, version);
 CREATE UNIQUE INDEX ui_dismissals_pkey ON public.ui_dismissals USING btree (user_id, key);
+CREATE INDEX user_blocks_blocked_idx ON public.user_blocks USING btree (blocked_id);
+CREATE UNIQUE INDEX user_blocks_pkey ON public.user_blocks USING btree (blocker_id, blocked_id);
 CREATE UNIQUE INDEX user_mfa_pkey ON public.user_mfa USING btree (user_id);
 CREATE UNIQUE INDEX waitlist_email_key ON public.waitlist USING btree (lower(email));
 CREATE UNIQUE INDEX waitlist_pkey ON public.waitlist USING btree (id);
@@ -1281,6 +1316,14 @@ CREATE UNIQUE INDEX waitlist_pkey ON public.waitlist USING btree (id);
 --   message_reads / message_reads_own [ALL] roles={authenticated}
 --     using: (user_id = ( SELECT auth.uid() AS uid))
 --     check: (user_id = ( SELECT auth.uid() AS uid))
+--   message_reports / message_reports admin read [SELECT] roles={authenticated}
+--     using: (( SELECT profiles.role
+   FROM profiles
+  WHERE (profiles.id = ( SELECT auth.uid() AS uid))) = 'admin'::text)
+--     check: None
+--   message_reports / message_reports reporter read own [SELECT] roles={authenticated}
+--     using: (reporter_id = ( SELECT auth.uid() AS uid))
+--     check: None
 --   messages / Admin full access to messages [ALL] roles={authenticated}
 --     using: (( SELECT profiles.role
    FROM profiles
@@ -1511,6 +1554,14 @@ UNION
 --   ui_dismissals / ui_dismissals_own_select [SELECT] roles={authenticated}
 --     using: (( SELECT auth.uid() AS uid) = user_id)
 --     check: None
+--   user_blocks / user_blocks admin read [SELECT] roles={authenticated}
+--     using: (( SELECT profiles.role
+   FROM profiles
+  WHERE (profiles.id = ( SELECT auth.uid() AS uid))) = 'admin'::text)
+--     check: None
+--   user_blocks / user_blocks blocker read own [SELECT] roles={authenticated}
+--     using: (blocker_id = ( SELECT auth.uid() AS uid))
+--     check: None
 --   user_mfa / user_mfa_own_read [SELECT] roles={authenticated}
 --     using: (user_id = ( SELECT auth.uid() AS uid))
 --     check: None
@@ -1541,6 +1592,7 @@ CREATE TRIGGER job_payment_receipt AFTER UPDATE OF payment_status ON public.jobs
 CREATE TRIGGER jobs_stats_aiud AFTER INSERT OR DELETE OR UPDATE ON public.jobs FOR EACH ROW EXECUTE FUNCTION jobs_stats_trigger();
 CREATE TRIGGER jobs_void_contract_on_price_change AFTER UPDATE ON public.jobs FOR EACH ROW WHEN ((old.amount IS DISTINCT FROM new.amount)) EXECUTE FUNCTION void_contract_on_price_change();
 CREATE TRIGGER trg_jobs_notify_client AFTER UPDATE ON public.jobs FOR EACH ROW EXECUTE FUNCTION trg_jobs_notify_client();
+CREATE TRIGGER messages_block_guard BEFORE INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION messages_block_guard();
 CREATE TRIGGER messages_chat_guard BEFORE INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION chat_guard();
 CREATE TRIGGER notify_new_message AFTER INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION notify_new_message();
 CREATE TRIGGER "send-notification-email" AFTER INSERT ON public.notifications FOR EACH ROW WHEN (((new.type = ANY (ARRAY['health_alert'::text, 'sms_cap_alert'::text])) OR (NOT outbound_paused()))) EXECUTE FUNCTION supabase_functions.http_request('https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-notification', 'POST', '{"Content-type":"application/json"}', '{}', '5000');

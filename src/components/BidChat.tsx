@@ -7,6 +7,8 @@ import { messageTime, daySeparator, isNewDay, announceChatChange } from "@/lib/c
 import { Ic } from "@/components/Ic";
 import FadeImg from "@/components/FadeImg";
 import { Sk } from "@/components/Skeleton";
+import ReportMessage from "@/components/ReportMessage";
+import { messageBlockState, type BlockState } from "@/lib/abuse";
 
 /**
  * Bid-stage chat: a private thread between the client and ONE pro who bid,
@@ -82,6 +84,13 @@ export default function BidChat({
   const [err, setErr] = useState<string | null>(null);
   const [pending, setPending] = useState<{ file: File; preview: string } | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  // Report / block (App Store guideline 1.2). `notice` is separate from `err`
+  // because a successful report is the one thing this drawer says that isn't a
+  // failure, and folding it into the error slot would paint it red.
+  const [notice, setNotice] = useState<string | null>(null);
+  const [block, setBlock] = useState<BlockState>({ kind: "open" });
+  const [checking, setChecking] = useState(false);
+  const [reportMsg, setReportMsg] = useState<Msg | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -150,6 +159,63 @@ export default function BidChat({
 
   useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [msgs.length]);
 
+  /**
+   * THE COUNTERPARTY IS DERIVED FROM THE THREAD, NOT PASSED IN, and that is the
+   * whole reason `ReportMessage` takes a sender id off a message row rather than
+   * a counterparty prop. A contractor NEVER learns the client's id here: the
+   * available-jobs feed is masked by `list_open_jobs()` and a direct read of
+   * `client_requests.user_id` is not his to make. So the only id of the other
+   * person either side can hold at bid stage is one they have been messaged by.
+   *
+   * The client's fallback is `contractorId` — reliable before the pro has
+   * replied, which is exactly when a client might want to block someone whose
+   * bid arrived with something ugly attached to it. The contractor has no
+   * fallback and needs none: the database makes the client speak first, so by
+   * the time he can act there is always a message with her id on it.
+   */
+  const other = msgs.find(m => m.sender_id !== meId)?.sender_id
+    ?? (role === "client" ? contractorId : null);
+
+  useEffect(() => {
+    if (!other) { setBlock({ kind: "open" }); return; }
+    let cancelled = false;
+    void messageBlockState(other).then(s => { if (!cancelled) setBlock(s); });
+    return () => { cancelled = true; };
+  }, [other]);
+
+  const recheckBlock = () => {
+    if (!other) return;
+    setChecking(true);
+    void messageBlockState(other).then(s => { setBlock(s); setChecking(false); });
+  };
+
+  /**
+   * ONE lock, read by the guard inside `send()` AND by the composer branch.
+   * BidChat has no `readOnly` prop — a bid-stage thread is never closed by the
+   * caller — so a block is the only thing that shuts it, and `locked` exists so
+   * the guard and the render cannot disagree about whether a message may be
+   * written.
+   *
+   * Blocked BY ME gets a button into Settings, where `BlockedPeople` undoes it:
+   * a reason with no control is as bad as a control that can't succeed. Blocked
+   * by THEM gets the quiet line and NO action — there is nothing the viewer can
+   * clear, and the server's wording deliberately never tells the blocked party
+   * it was a personal act, so a button would imply one. `unknown` gets a
+   * re-check: not an open thread, and not a dead end either.
+   */
+  const locked = block.kind !== "open";
+  const shutReason =
+    block.kind === "blocked" ? block.reason
+    : "We couldn't check whether this conversation is still open, so messaging is paused.";
+  const shutAction: { label: string; onClick: () => void } | null =
+    block.kind === "blocked"
+      ? (block.byMe
+        ? { label: "Open Settings to unblock", onClick: () => { onClose(); window.dispatchEvent(new CustomEvent("ff:open-settings")); } }
+        : null)
+      : block.kind === "unknown"
+      ? { label: checking ? "Checking…" : "Check again", onClick: recheckBlock }
+      : null;
+
   const pickFile = (file: File | undefined) => {
     setErr(null);
     if (!file) return;
@@ -171,7 +237,9 @@ export default function BidChat({
 
   const send = async () => {
     const body = text.trim();
-    if ((!body && !pending) || sending) return;
+    // `locked` first: a blocked thread cannot be sent into by a stale render,
+    // and the INSERT trigger refuses it regardless.
+    if (locked || (!body && !pending) || sending) return;
     setSending(true);
     setErr(null);
 
@@ -318,8 +386,36 @@ export default function BidChat({
                       )}
                       {m.content}
                     </div>
-                    <div style={{ fontSize: ".68rem", color: "rgba(240,244,255,.4)", marginTop: "var(--ff-s1)", textAlign: mine ? "right" : "left" }}>
-                      {m.blocked ? "Only you can see this message" : messageTime(m.created_at)}
+                    {/* Timestamp, and the report affordance (App Store
+                        guideline 1.2). It sits on the MESSAGE rather than on
+                        the thread because a report is about something that was
+                        said, and `ReportMessage` takes the sender off the
+                        message row — which is also what limits blocking to
+                        people who have actually messaged you. A bid-stage
+                        thread is where a stranger can reach you, so this is
+                        the more important of the two chats to have it in.
+                        Only on the other side's messages: reporting your own
+                        is meaningless. */}
+                    <div style={{
+                      display: "flex", alignItems: "center", gap: "var(--ff-s2)",
+                      justifyContent: mine ? "flex-end" : "flex-start",
+                      fontSize: ".68rem", color: "rgba(240,244,255,.4)", marginTop: "var(--ff-s1)",
+                    }}>
+                      <span>{m.blocked ? "Only you can see this message" : messageTime(m.created_at)}</span>
+                      {!mine && (
+                        <button
+                          onClick={() => setReportMsg(m)}
+                          aria-label="Report this message"
+                          style={{
+                            display: "inline-flex", alignItems: "center", gap: "var(--ff-s1)",
+                            background: "none", border: "none",
+                            padding: "var(--ff-s1) var(--ff-s2)",
+                            margin: "calc(-1 * var(--ff-s1)) calc(-1 * var(--ff-s2))",
+                            color: "rgba(240,244,255,.4)", cursor: "pointer",
+                            fontFamily: "inherit", fontSize: ".68rem",
+                          }}
+                        ><Ic name="flag" size={10} />Report</button>
+                      )}
                     </div>
                     {m.blocked && (
                       <div style={{ fontSize: ".72rem", color: "var(--ff-warn)", marginTop: "var(--ff-s1)", lineHeight: 1.4, textAlign: mine ? "right" : "left" }}>
@@ -334,8 +430,40 @@ export default function BidChat({
           <div ref={endRef} />
         </div>
 
+        {/* ⚠️ THE NOTICES SIT ABOVE THE BRANCH, NOT INSIDE THE COMPOSER.
+            A block is set BY the action whose result the notice reports, so
+            `locked` flips true in the same render that `notice` is written —
+            and "Reported, and they're blocked. Your messages are closed" put
+            inside the composer would be written into a branch that had just
+            stopped rendering, vanishing at the moment it mattered most.
+            No borderTop here: whichever branch renders below carries one, and
+            a rule on both draws a double hairline. */}
+        {(err || notice) && (
+          <div style={{ padding: ".55rem 1rem" }}>
+            {err && <div style={{ fontSize: ".76rem", color: "var(--ff-warn)", lineHeight: 1.4 }}>{err}</div>}
+            {notice && <div style={{ fontSize: ".76rem", color: "var(--ff-success)", lineHeight: 1.4 }}>{notice}</div>}
+          </div>
+        )}
+
+        {locked ? (
+          <div style={{ padding: ".9rem 1rem", borderTop: "1px solid rgba(240,244,255,.1)" }}>
+            <div style={{ fontSize: ".82rem", color: "rgba(240,244,255,.6)", lineHeight: 1.5 }}>
+              {shutReason}
+            </div>
+            {shutAction && (
+              <button
+                onClick={shutAction.onClick}
+                style={{
+                  marginTop: ".7rem", width: "100%", minHeight: 48, padding: ".7rem 1rem",
+                  background: "rgba(240,244,255,.06)", border: "1px solid rgba(240,244,255,.15)",
+                  borderRadius: "10px", color: "#f0f4ff", fontFamily: "inherit",
+                  fontSize: ".85rem", fontWeight: 600, cursor: "pointer",
+                }}
+              >{shutAction.label}</button>
+            )}
+          </div>
+        ) : (
         <div style={{ padding: ".75rem 1rem", borderTop: "1px solid rgba(240,244,255,.1)" }}>
-          {err && <div style={{ fontSize: ".76rem", color: "var(--ff-warn)", marginBottom: ".4rem", lineHeight: 1.4 }}>{err}</div>}
           {pending && (
             <div style={{ display: "flex", alignItems: "center", gap: ".6rem", marginBottom: ".5rem" }}>
               <img src={pending.preview} alt="preview" style={{ width: 46, height: 46, objectFit: "cover", borderRadius: 8 }} />
@@ -395,6 +523,29 @@ export default function BidChat({
             Keep it on Freddy Fix It — phone numbers, emails and off-platform payment are blocked, and only messages here are covered if something goes wrong.
           </div>
         </div>
+        )}
+
+        {/* MOUNTED INSIDE THE PANEL, NOT BESIDE IT, AND THAT IS LOAD-BEARING:
+            the drawer's own scrim carries onClick={onClose}, so a click on the
+            report sheet's scrim would bubble up and close this whole chat
+            behind it. This div stops propagation. The sheet is position:fixed
+            with `.ffu-scrim` at z-index 10000 against this drawer's 90, so
+            sitting inside the panel costs it nothing in layout or layering.
+
+            `onBlocked` re-asks the predicate rather than assuming a shape, so
+            the composer shuts through the same `messageBlockState` path as
+            every other close — one way a thread gets locked. */}
+        {reportMsg && (
+          <ReportMessage
+            messageId={reportMsg.id}
+            senderId={reportMsg.sender_id}
+            senderName={otherName}
+            excerpt={reportMsg.content}
+            onClose={() => setReportMsg(null)}
+            onDone={n => { setErr(null); setNotice(n); }}
+            onBlocked={() => { if (other) void messageBlockState(other).then(setBlock); }}
+          />
+        )}
       </div>
     </div>
   );

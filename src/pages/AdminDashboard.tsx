@@ -269,6 +269,26 @@ export default function AdminDashboard() {
   // dashboard congratulating the owner for something it never found out.
   const [chatFlags, setChatFlags] = useState<any[]>([]);
   const [chatFlagsFailed, setChatFlagsFailed] = useState(false);
+  /**
+   * Messages a PERSON reported (App Store guideline 1.2), as opposed to the
+   * guard's own catches above. They share the Flagged tab deliberately: both
+   * answer "what has gone wrong in a conversation", the owner looks in one
+   * place, and merging them cost nothing because a reported message is not
+   * blocked and a blocked message was never delivered — the two lists cannot
+   * overlap.
+   *
+   * ⚠️ They are NOT the same kind of row, and that is why the reports go FIRST
+   * and carry a resolve control. A chat flag is a record: nothing was
+   * delivered, there is nothing to do, and an unread one costs nobody
+   * anything. A report is a person asking for help, Apple expects a timely
+   * answer, and `platform_health_check()` check 12 `abuse_queue_clear` goes
+   * red while one sits open — so this is the half of the tab that is a
+   * WORKLIST, and the 🎉 empty state below must never be allowed to speak for
+   * it.
+   */
+  const [reports, setReports] = useState<any[]>([]);
+  const [reportsFailed, setReportsFailed] = useState(false);
+  const [busyReport, setBusyReport] = useState<string | null>(null);
   const [flagMatches, setFlagMatches] = useState<Record<string, { fields: string[]; avg: number; count: number; date: string }>>({});
   const [accountQ, setAccountQ] = useState("");
   const [accountRole, setAccountRole] = useState<"all"|"client"|"contractor"|"admin"|"orphaned">("all");
@@ -489,6 +509,10 @@ export default function AdminDashboard() {
     const pkP = safe(supabase.rpc("admin_list_picks", { p_limit: 200 }));
     // Blocked chat messages.
     const cfP = safe(supabase.rpc("admin_list_chat_flags", { p_limit: 200 }));
+    // Reported messages. Plain is_admin() server-side, like the rest of the
+    // reads — the second factor rides our own Resend mailer, and a mailer
+    // outage must never blind the one queue Apple requires an answer from.
+    const mrP = safe(supabase.rpc("admin_list_message_reports", { p_limit: 200 }));
     // Admin action trail.
     const alP = safe(supabase.rpc("admin_audit_tail", { p_limit: 300 }));
     // Sweep findings for the Follow-ups tab. `p_status: "pending"` rather than
@@ -521,8 +545,8 @@ export default function AdminDashboard() {
       return { dp, rp };
     }).catch(() => ({ dp: {}, rp: {} }));
 
-    const [req, job, acct, bid, resign, disp, lead, healthR, pp, pk, cf, al, aa, ps, wl, wr, photos] =
-      await Promise.all([reqP, jobP, acctP, bidP, resignP, dispP, leadP, healthP, ppP, pkP, cfP, alP, aaP, psP, wlP, wrP, photoP]);
+    const [req, job, acct, bid, resign, disp, lead, healthR, pp, pk, cf, mr, al, aa, ps, wl, wr, photos] =
+      await Promise.all([reqP, jobP, acctP, bidP, resignP, dispP, leadP, healthP, ppP, pkP, cfP, mrP, alP, aaP, psP, wlP, wrP, photoP]);
 
     // Surface query failures instead of silently rendering empty tabs. Only the
     // reads with no tab-level failure surface of their own are named here; the
@@ -554,6 +578,8 @@ export default function AdminDashboard() {
     setPicks(pk.error ? [] : ((pk.data as any[]) ?? []));
     setChatFlagsFailed(!!cf.error);
     setChatFlags(cf.error ? [] : ((cf.data as any[]) ?? []));
+    setReportsFailed(!!mr.error);
+    setReports(mr.error ? [] : ((mr.data as any[]) ?? []));
     setAuditFailed(!!al.error);
     setAudit((al.data as any[]) ?? []);
     setFollowupsFailed(!!aa.error);
@@ -714,6 +740,46 @@ export default function AdminDashboard() {
     // Drop it locally so the tab and its badge move together, then reload so the
     // counts can't drift from the rows underneath them.
     setFollowups(prev => prev.filter(x => x.id !== a.id));
+    loadAll();
+  };
+
+  /**
+   * File ONE reported message: "I dealt with this" or "nothing in it".
+   *
+   * Plain `is_admin()` server-side, not `admin_guard()`, for the same reason
+   * `closeFollowup` is — and the reason is the same mistake: a status stamp
+   * that costs an emailed two-step code is a status stamp nobody applies, and
+   * eleven of fourteen agent findings rotted proving it. This queue is the one
+   * Apple expects a timely answer from, so it is the last place to put a
+   * friction tax on answering. The write is reversible (stamping again moves
+   * it), moves no money and deletes nothing, so the "irreversible admin writes
+   * carry the second factor" rule does not reach it.
+   *
+   * Resolving does NOT unblock anybody and the confirm text says so out loud:
+   * a block belongs to the person who made it and is theirs to undo in
+   * Settings. An admin clearing their own queue must never quietly re-open a
+   * conversation someone closed to protect themselves.
+   *
+   * The RPC returns `{ok, reason}` rather than raising, so a refusal arrives as
+   * a sentence. A read error is never treated as success.
+   */
+  const resolveReport = async (r: any, outcome: "actioned" | "dismissed") => {
+    if (!window.confirm(outcome === "actioned"
+      ? "Mark this report as dealt with?\n\nThis only clears it off your queue — it doesn't block anyone or change the conversation. Whatever you did about it, you've already done."
+      : "Dismiss this report?\n\nNothing happens to either account. If the person is still being bothered they can report again, and any block they made stays in place.")) return;
+    const note = window.prompt(outcome === "actioned"
+      ? "What did you do? (optional — this is only for your own record)"
+      : "Why is there nothing in it? (optional)") ?? null;
+    setBusyReport(r.id);
+    const { data, error } = await supabase.rpc("admin_resolve_message_report", {
+      p_report_id: r.id, p_outcome: outcome, p_note: note,
+    });
+    setBusyReport(null);
+    if (error) { alert("Couldn't file that: " + error.message); return; }
+    const res = data as any;
+    if (!res?.ok) { alert(res?.reason || "Couldn't file that."); return; }
+    // Reload rather than patching the row: health check 12 reads the same open
+    // count, and the badge and the list must not drift from each other.
     loadAll();
   };
 
@@ -1140,25 +1206,29 @@ export default function AdminDashboard() {
   // visitor's estimate request. Visibility counts every row, the badge counts
   // only the ones nobody has looked at yet.
   const openFollowups = followups.length;
+  // Flagged is ONE tab over two sources too, so its badge adds both — but only
+  // the UNRESOLVED reports. A filed report is a record like a chat flag; an
+  // open one is somebody waiting, which is the whole reason it carries a badge.
+  const openReports = reports.filter(r => !r?.resolved_at).length;
   // The badge counts and the visibility filter read the SAME numbers, so a
   // visible item can never carry a badge the filter disagreed with.
   const navItems: SidebarItem[] = visibleNav({
     active: tab,
-    flagged: chatFlags.length,
+    flagged: chatFlags.length + reports.length,
     disputes: openDisputes,
     prepaid: prepays.length,
     leads: leads.length + openFollowups,
     // A read that failed keeps its tab reachable, so the Retry inside it is
     // reachable too. The badge below still counts rows only — a badge is a
     // count, and there is nothing to count.
-    failed: { flagged: chatFlagsFailed, prepaid: prepaysFailed, leads: followupsFailed },
+    failed: { flagged: chatFlagsFailed || reportsFailed, prepaid: prepaysFailed, leads: followupsFailed },
   }).map(it => ({
     ...it,
     badge: it.key === "health"   ? (healthAlerts || undefined)
          : it.key === "platform" ? (heldReqs.length || undefined)
          : it.key === "requests" ? (counts.requests || undefined)
          : it.key === "jobs"     ? (counts.jobs || undefined)
-         : it.key === "flagged"  ? (chatFlags.length || undefined)
+         : it.key === "flagged"  ? ((chatFlags.length + openReports) || undefined)
          : it.key === "accounts" ? (accounts.length || undefined)
          : it.key === "disputes" ? (openDisputes || undefined)
          : it.key === "prepaid"  ? (prepays.length || undefined)
@@ -1785,7 +1855,7 @@ export default function AdminDashboard() {
           );
         })()}
 
-        {tab === "flagged" && <AdminFlaggedTab tabNote={tabNote} chatFlagsFailed={chatFlagsFailed} loadAll={loadAll} chatFlags={chatFlags} s={s} />}
+        {tab === "flagged" && <AdminFlaggedTab tabNote={tabNote} chatFlagsFailed={chatFlagsFailed} loadAll={loadAll} chatFlags={chatFlags} reports={reports} reportsFailed={reportsFailed} busyReport={busyReport} resolveReport={resolveReport} s={s} />}
 
         {tab === "prepaid" && <AdminPrepaidTab prepaysFailed={prepaysFailed} loadAll={loadAll} prepays={prepays} busyRefund={busyRefund} refundPrepay={refundPrepay} />}
 

@@ -14,7 +14,7 @@ export type IconName =
   | "building2" | "garage-door" | "pipe"
   | "key" | "refrigerator" | "trowel" | "download"
   | "star" | "check" | "menu" | "info" | "repeat" | "file"
-  | "eye" | "eye-off"
+  | "eye" | "eye-off" | "flag" | "shield-off"
   | "chevron-down" | "chevron-up";
 
 type IcProps = {
@@ -30,6 +30,11 @@ type IcProps = {
 const ICONS: Record<IconName, React.ReactNode> = {
   star: <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />,
   check: <path d="M20 6 9 17l-5-5" />,
+  // Report / blocked. Added 2026-12-07 with the App Store guideline 1.2 work —
+  // a NAME not in this map renders BLANK rather than throwing, so the report
+  // affordance would have been an invisible button with no error anywhere.
+  flag: <><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><path d="M4 22v-7" /></>,
+  "shield-off": <><path d="m2 2 20 20" /><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67 0c1.2-.41 2.31-.9 3.3-1.49" /><path d="M9.17 3.47A1 1 0 0 1 9.6 3.4l1.9-.73a1 1 0 0 1 .72 0l7 2.73a1 1 0 0 1 .63.93v6.67a9 9 0 0 1-.32 2.4" /></>,
   wrench: <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" />,
   droplet: <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z" />,
   zap: <path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z" />,

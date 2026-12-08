@@ -1,9 +1,9 @@
--- GENERATED from the live database on 2026-12-02. Do not edit by hand and do not apply.
+-- GENERATED from the live database on 2026-12-07. Do not edit by hand and do not apply.
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
 
--- 263 functions in schema public
+-- 271 functions in schema public
 
 -- _accept_bid_internal(p_bid_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public._accept_bid_internal(p_bid_id uuid)
@@ -823,6 +823,43 @@ AS $function$
   limit greatest(1, least(coalesce(p_limit, 100), 500));
 $function$;
 
+-- admin_list_message_reports(p_limit integer)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.admin_list_message_reports(p_limit integer DEFAULT 100)
+ RETURNS TABLE(id uuid, created_at timestamp with time zone, reason text, detail text, message_content text, message_id uuid, job_id uuid, request_id uuid, reporter_id uuid, reporter_name text, reporter_role text, reported_id uuid, reported_name text, reported_role text, resolved_at timestamp with time zone, outcome text, resolution text, blocked_either_way boolean, live_jobs integer, service text)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  select
+    r.id, r.created_at, r.reason, r.detail,
+    r.message_content, r.message_id, r.job_id, r.request_id,
+    r.reporter_id,
+    nullif(trim(coalesce(rp.first_name,'') || ' ' || coalesce(rp.last_name,'')), ''),
+    rp.role,
+    r.reported_id,
+    nullif(trim(coalesce(dp.first_name,'') || ' ' || coalesce(dp.last_name,'')), ''),
+    dp.role,
+    r.resolved_at, r.outcome, r.resolution,
+    exists (select 1 from public.user_blocks b
+             where (b.blocker_id = r.reporter_id and b.blocked_id = r.reported_id)
+                or (b.blocker_id = r.reported_id and b.blocked_id = r.reporter_id)),
+    (select count(*)::int from public.jobs j
+      where j.status in ('assigned','scheduled','in_progress','pending_confirmation')
+        and ((j.client_id = r.reporter_id and j.contractor_id = r.reported_id)
+          or (j.client_id = r.reported_id and j.contractor_id = r.reporter_id))),
+    cr.service_needed
+  from public.message_reports r
+  left join public.profiles        rp on rp.id = r.reporter_id
+  left join public.profiles        dp on dp.id = r.reported_id
+  left join public.jobs            j2 on j2.id = r.job_id
+  left join public.client_requests cr on cr.id = coalesce(r.request_id, j2.request_id)
+  where public.is_admin()
+  -- Open first, then newest. The queue is a worklist, not a log.
+  order by (r.resolved_at is null) desc, r.created_at desc
+  limit greatest(1, least(coalesce(p_limit, 100), 500));
+$function$
+;
+
 -- admin_list_messages(p_limit integer)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_list_messages(p_limit integer DEFAULT 100)
  RETURNS jsonb
@@ -1158,6 +1195,55 @@ begin
   select m.cid, m.fields, m.avg_score, m.review_count, m.deleted_at
   from m where m.rn = 1;
 end; $function$;
+
+-- admin_resolve_message_report(p_report_id uuid, p_outcome text, p_note text)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.admin_resolve_message_report(p_report_id uuid, p_outcome text, p_note text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v public.message_reports;
+  v_outcome text;
+begin
+  -- auth.uid() tested first and with `is null`, per the null-unsafe-guard rule.
+  if auth.uid() is null then
+    raise exception 'admin_resolve_message_report requires a signed-in admin';
+  end if;
+
+  if not public.is_admin() then
+    raise exception 'admin_resolve_message_report requires an admin';
+  end if;
+
+  v_outcome := lower(nullif(trim(coalesce(p_outcome, '')), ''));
+  if v_outcome not in ('actioned','dismissed') then
+    return jsonb_build_object('ok', false,
+      'reason', 'Outcome must be ''actioned'' or ''dismissed''.');
+  end if;
+
+  update public.message_reports
+     set resolved_at = now(),
+         resolved_by = auth.uid(),
+         outcome     = v_outcome,
+         resolution  = nullif(trim(coalesce(p_note, '')), '')
+   where id = p_report_id
+  returning * into v;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'That report no longer exists.');
+  end if;
+
+  -- Immediately after the guard, so "logged iff committed" comes free: an RPC is
+  -- one transaction, so a refused or failed resolve rolls its own log row back.
+  perform public.log_admin_action(
+    'admin_resolve_message_report', 'message_reports', p_report_id::text,
+    jsonb_build_object('outcome', v_outcome, 'reason', v.reason));
+
+  return jsonb_build_object('ok', true, 'outcome', v_outcome);
+end;
+$function$
+;
 
 -- admin_review_agent_action(p_action_id uuid, p_approve boolean, p_payload jsonb)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.admin_review_agent_action(p_action_id uuid, p_approve boolean, p_payload jsonb DEFAULT NULL::jsonb)
@@ -2297,6 +2383,58 @@ begin
   return new;
 end;
 $function$;
+
+-- block_user(p_user_id uuid, p_reason text)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.block_user(p_user_id uuid, p_reason text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_live int;
+begin
+  if auth.uid() is null then
+    raise exception 'block_user requires a signed-in account';
+  end if;
+
+  if p_user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'Could not work out who to block.');
+  end if;
+
+  if p_user_id = auth.uid() then
+    return jsonb_build_object('ok', false, 'reason', 'You cannot block yourself.');
+  end if;
+
+  if not exists (select 1 from public.profiles where id = p_user_id) then
+    return jsonb_build_object('ok', false, 'reason', 'That account no longer exists.');
+  end if;
+
+  insert into public.user_blocks (blocker_id, blocked_id, reason)
+  values (auth.uid(), p_user_id, nullif(trim(coalesce(p_reason, '')), ''))
+  on conflict (blocker_id, blocked_id) do nothing;
+
+  -- The block is never refused -- see note 6 -- but a live job between the two is
+  -- the case a human has to pick up, so the caller is TOLD and the pair becomes
+  -- visible to platform_health_check(). `LIVE_JOB_STAGES` kept in step with
+  -- src/lib/jobStage.ts.
+  select count(*) into v_live
+    from public.jobs j
+   where j.status in ('assigned','scheduled','in_progress','pending_confirmation')
+     and ((j.client_id = auth.uid() and j.contractor_id = p_user_id)
+       or (j.contractor_id = auth.uid() and j.client_id = p_user_id));
+
+  return jsonb_build_object(
+    'ok', true,
+    'live_jobs', v_live,
+    'warning', case when v_live > 0 then
+      'You have a job under way with this person. Blocking them closes your '
+      || 'messages, but the job, the agreement and any money held all carry on. '
+      || 'We have let Freddy Fix It know so someone can help.'
+    else null end);
+end;
+$function$
+;
 
 -- budget_grade(p_budget_mid numeric, p_benchmark numeric)   grants: {=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.budget_grade(p_budget_mid numeric, p_benchmark numeric)
@@ -5608,6 +5746,100 @@ begin
 end;
 $function$;
 
+-- message_block_reason(p_other_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.message_block_reason(p_other_id uuid)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+begin
+  -- auth.uid() is tested FIRST and with `is null`, per the null-unsafe-guard rule:
+  -- `auth.uid() <> x` is NULL for an anon caller and a NULL IF does not fire, so a
+  -- guard written the other way round falls straight through. NULL here means
+  -- service_role or an internal caller, which has no blocks of its own to apply --
+  -- and this function is never the enforcement point anyway (the trigger is, and it
+  -- takes the sender explicitly), so passing through costs nothing.
+  if auth.uid() is null then
+    return null;
+  end if;
+
+  -- Nothing to check. A job with no contractor on it yet has no counterparty.
+  if p_other_id is null or p_other_id = auth.uid() then
+    return null;
+  end if;
+
+  if exists (select 1 from public.user_blocks b
+              where b.blocker_id = auth.uid() and b.blocked_id = p_other_id) then
+    return 'You blocked this person, so this conversation is closed. '
+        || 'Unblock them if you want to message again.';
+  end if;
+
+  -- Deliberately neutral, and deliberately NOT "they blocked you". See note 5.
+  if exists (select 1 from public.user_blocks b
+              where b.blocker_id = p_other_id and b.blocked_id = auth.uid()) then
+    return 'This conversation is closed. Freddy Fix It has been notified.';
+  end if;
+
+  return null;
+end;
+$function$
+;
+
+-- messages_block_guard()   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.messages_block_guard()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_other uuid;
+begin
+  -- SECURITY DEFINER, unlike `chat_guard()` which is INVOKER. A trigger function
+  -- itself does not need EXECUTE from the inserting role, but anything it READS
+  -- does go through that role's RLS -- and `user_blocks` only lets the blocker see
+  -- their own rows, so an INVOKER copy of this would be blind in exactly one
+  -- direction and would let the blocked party keep sending. Running as the owner
+  -- is what makes the pair lookup symmetric.
+
+  -- Resolve the counterparty from the thread's own shape. `messages_one_thread`
+  -- guarantees exactly one of job_id / request_id is set.
+  if new.job_id is not null then
+    select case when j.client_id = new.sender_id then j.contractor_id else j.client_id end
+      into v_other
+      from public.jobs j
+     where j.id = new.job_id;
+  elsif new.request_id is not null then
+    select case when r.user_id = new.sender_id then new.thread_contractor_id else r.user_id end
+      into v_other
+      from public.client_requests r
+     where r.id = new.request_id;
+  end if;
+
+  -- Couldn't tell, or there is nobody on the other side yet. Not a refusal: the
+  -- two INSERT policies already decide who may write here, and this guard exists
+  -- only to add the block rule on top of that.
+  if v_other is null or v_other = new.sender_id then
+    return new;
+  end if;
+
+  if exists (select 1 from public.user_blocks b
+              where (b.blocker_id = new.sender_id and b.blocked_id = v_other)
+                 or (b.blocker_id = v_other        and b.blocked_id = new.sender_id)) then
+    -- Reached only when a client skipped the predicate or raced an unblock, so the
+    -- wording stays neutral in both directions rather than explaining a block to
+    -- whichever of the two happens to see it. The real explanation comes from
+    -- `message_block_reason()` before the send is ever attempted.
+    raise exception 'This conversation is closed. Contact Freddy Fix It if that is a mistake.'
+      using errcode = 'check_violation';
+  end if;
+
+  return new;
+end;
+$function$
+;
+
 -- mfa_disable()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.mfa_disable()
  RETURNS jsonb
@@ -5910,6 +6142,24 @@ begin
     ) u on true
    order by lm.created_at desc nulls last;
 end; $function$;
+
+-- my_blocked_people()   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.my_blocked_people()
+ RETURNS TABLE(user_id uuid, name text, role text, created_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  select b.blocked_id,
+         nullif(trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), ''),
+         p.role,
+         b.created_at
+  from public.user_blocks b
+  left join public.profiles p on p.id = b.blocked_id
+  where b.blocker_id = auth.uid() and auth.uid() is not null
+  order by b.created_at desc;
+$function$
+;
 
 -- my_conversations()   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.my_conversations()
@@ -7685,6 +7935,112 @@ begin
   end if;
 end;
 $function$;
+
+-- report_message(p_message_id uuid, p_reason text, p_detail text)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.report_message(p_message_id uuid, p_reason text, p_detail text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_m        public.messages;
+  v_other    uuid;
+  v_ok       boolean := false;
+  v_reason   text;
+  v_id       uuid;
+  v_existing uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'report_message requires a signed-in account';
+  end if;
+
+  if p_message_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'No message to report.');
+  end if;
+
+  -- SECURITY DEFINER removes RLS as the backstop, so the row lookup finds the row
+  -- even for someone with no business seeing it -- which also means a "not found"
+  -- raise does not save us. Participation is checked explicitly, below, and the
+  -- caller is resolved before anything about the target is returned, so a 404 and a
+  -- 403 cannot be used to probe whether a message id exists.
+  select * into v_m from public.messages where id = p_message_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'That message no longer exists.');
+  end if;
+
+  if v_m.sender_id = auth.uid() then
+    return jsonb_build_object('ok', false, 'reason', 'You cannot report your own message.');
+  end if;
+
+  -- Is the caller actually in this thread? Mirrors the two SELECT policies on
+  -- `messages` rather than trusting them, for the reason above.
+  if v_m.job_id is not null then
+    select (auth.uid() in (j.client_id, j.contractor_id)),
+           case when j.client_id = auth.uid() then j.contractor_id else j.client_id end
+      into v_ok, v_other
+      from public.jobs j
+     where j.id = v_m.job_id;
+  elsif v_m.request_id is not null then
+    select (auth.uid() = r.user_id or auth.uid() = v_m.thread_contractor_id),
+           case when r.user_id = auth.uid() then v_m.thread_contractor_id else r.user_id end
+      into v_ok, v_other
+      from public.client_requests r
+     where r.id = v_m.request_id;
+  end if;
+
+  if not coalesce(v_ok, false) and not public.is_admin() then
+    return jsonb_build_object('ok', false,
+      'reason', 'You are not part of that conversation.');
+  end if;
+
+  -- An unrecognised label becomes 'other' rather than a raise: the reason is
+  -- triage metadata and losing a real report to a client-side typo would be the
+  -- worse failure. The reporter's own words survive in `detail` either way.
+  v_reason := lower(nullif(trim(coalesce(p_reason, '')), ''));
+  if v_reason is null
+     or v_reason not in ('harassment','scam','off_platform','spam','inappropriate') then
+    v_reason := 'other';
+  end if;
+
+  select id into v_existing
+    from public.message_reports
+   where message_id = p_message_id and reporter_id = auth.uid();
+  if v_existing is not null then
+    return jsonb_build_object('ok', true, 'id', v_existing, 'already', true);
+  end if;
+
+  insert into public.message_reports
+    (message_id, reporter_id, reported_id, message_content, job_id, request_id,
+     reason, detail)
+  values
+    (p_message_id, auth.uid(), v_m.sender_id, v_m.content, v_m.job_id, v_m.request_id,
+     v_reason, nullif(trim(coalesce(p_detail, '')), ''))
+  on conflict (message_id, reporter_id) do nothing
+  returning id into v_id;
+
+  if v_id is null then
+    select id into v_id from public.message_reports
+     where message_id = p_message_id and reporter_id = auth.uid();
+    return jsonb_build_object('ok', true, 'id', v_id, 'already', true);
+  end if;
+
+  -- Push, not a badge. The Agents tab raised 14 findings and 11 expired unread
+  -- because a count on a tab nobody opens is not a surface -- and guideline 1.2
+  -- asks for a TIMELY response, which a queue discovered by chance is not. Its own
+  -- exception block because a mailer fault must never cost the report: same rule as
+  -- "a welcome email is never worth an account". `enqueue_admin_alert` is
+  -- service_role-only and this body runs as the owner, so the call is permitted.
+  begin
+    perform public.enqueue_admin_alert('message_report', v_id);
+  exception when others then
+    raise warning 'report_message: admin alert failed for %: %', v_id, sqlerrm;
+  end;
+
+  return jsonb_build_object('ok', true, 'id', v_id, 'already', false);
+end;
+$function$
+;
 
 -- repost_job(p_job_id uuid)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.repost_job(p_job_id uuid)
@@ -10071,6 +10427,28 @@ begin
   return new;
 end;
 $function$;
+
+-- unblock_user(p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.unblock_user(p_user_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+begin
+  if auth.uid() is null then
+    raise exception 'unblock_user requires a signed-in account';
+  end if;
+
+  delete from public.user_blocks
+   where blocker_id = auth.uid() and blocked_id = p_user_id;
+
+  -- Not reported as a failure when there was nothing to delete: the caller asked
+  -- for "not blocked" and that is the state they are in.
+  return jsonb_build_object('ok', true);
+end;
+$function$
+;
 
 -- update_client_request(p_request_id uuid, p_service text, p_schedule text, p_location text, p_description text)   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.update_client_request(p_request_id uuid, p_service text, p_schedule text, p_location text, p_description text)

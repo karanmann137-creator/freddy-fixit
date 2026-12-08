@@ -1698,6 +1698,57 @@ export type Database = {
           },
         ]
       }
+      message_reports: {
+        Row: {
+          created_at: string
+          detail: string | null
+          id: string
+          job_id: string | null
+          message_content: string | null
+          message_id: string
+          outcome: string | null
+          reason: string
+          reported_id: string | null
+          reporter_id: string
+          request_id: string | null
+          resolution: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+        }
+        Insert: {
+          created_at?: string
+          detail?: string | null
+          id?: string
+          job_id?: string | null
+          message_content?: string | null
+          message_id: string
+          outcome?: string | null
+          reason: string
+          reported_id?: string | null
+          reporter_id: string
+          request_id?: string | null
+          resolution?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          detail?: string | null
+          id?: string
+          job_id?: string | null
+          message_content?: string | null
+          message_id?: string
+          outcome?: string | null
+          reason?: string
+          reported_id?: string | null
+          reporter_id?: string
+          request_id?: string | null
+          resolution?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+        }
+        Relationships: []
+      }
       messages: {
         Row: {
           attachment_path: string | null
@@ -2800,6 +2851,42 @@ export type Database = {
         }
         Relationships: []
       }
+      user_blocks: {
+        Row: {
+          blocked_id: string
+          blocker_id: string
+          created_at: string
+          reason: string | null
+        }
+        Insert: {
+          blocked_id: string
+          blocker_id: string
+          created_at?: string
+          reason?: string | null
+        }
+        Update: {
+          blocked_id?: string
+          blocker_id?: string
+          created_at?: string
+          reason?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "user_blocks_blocked_id_fkey"
+            columns: ["blocked_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "user_blocks_blocker_id_fkey"
+            columns: ["blocker_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       user_mfa: {
         Row: {
           created_at: string
@@ -2970,6 +3057,31 @@ export type Database = {
         }[]
       }
       admin_list_messages: { Args: { p_limit?: number }; Returns: Json }
+      admin_list_message_reports: {
+        Args: { p_limit?: number | null }
+        Returns: {
+          blocked_either_way: boolean
+          created_at: string
+          detail: string
+          id: string
+          job_id: string
+          live_jobs: number
+          message_content: string
+          message_id: string
+          outcome: string
+          reason: string
+          reported_id: string
+          reported_name: string
+          reported_role: string
+          reporter_id: string
+          reporter_name: string
+          reporter_role: string
+          request_id: string
+          resolution: string
+          resolved_at: string
+          service: string
+        }[]
+      }
       admin_list_picks: {
         Args: { p_limit?: number | null }
         Returns: {
@@ -3059,6 +3171,10 @@ export type Database = {
           fields: string[]
           review_count: number
         }[]
+      }
+      admin_resolve_message_report: {
+        Args: { p_note?: string | null; p_outcome: string | null; p_report_id: string | null }
+        Returns: Json
       }
       admin_review_agent_action: {
         Args: { p_action_id: string | null; p_approve: boolean | null; p_payload?: Json | null }
@@ -3162,6 +3278,10 @@ export type Database = {
       bid_thread_open: {
         Args: { p_contractor_id: string | null; p_request_id: string | null }
         Returns: boolean
+      }
+      block_user: {
+        Args: { p_reason?: string | null; p_user_id: string | null }
+        Returns: Json
       }
       budget_grade: {
         Args: { p_benchmark: number | null; p_budget_mid: number | null }
@@ -3631,6 +3751,10 @@ export type Database = {
       mfa_request_code: { Args: { p_purpose?: string }; Returns: Json }
       mfa_status: { Args: never; Returns: Json }
       mfa_use_recovery: { Args: { p_code: string }; Returns: Json }
+      message_block_reason: {
+        Args: { p_other_id: string | null }
+        Returns: string
+      }
       mfa_verify: {
         Args: { p_code: string | null; p_purpose?: string | null }
         Returns: Json
@@ -3653,6 +3777,15 @@ export type Database = {
           request_status: string
           service_needed: string
           unread: number
+        }[]
+      }
+      my_blocked_people: {
+        Args: never
+        Returns: {
+          created_at: string
+          name: string
+          role: string
+          user_id: string
         }[]
       }
       my_conversations: {
@@ -3839,6 +3972,10 @@ export type Database = {
       }
       remove_client_request: { Args: { p_request_id: string }; Returns: string }
       repost_job: { Args: { p_job_id: string }; Returns: Json }
+      report_message: {
+        Args: { p_detail?: string | null; p_message_id: string | null; p_reason: string | null }
+        Returns: Json
+      }
       request_quote_revision: {
         Args: {
           p_amount: number | null
@@ -4068,6 +4205,10 @@ export type Database = {
       terms_status: { Args: never; Returns: Json }
       toggle_favorite: { Args: { p_contractor_id: string }; Returns: boolean }
       trade_reach: { Args: { p_service: string }; Returns: number }
+      unblock_user: {
+        Args: { p_user_id: string | null }
+        Returns: Json
+      }
       update_client_request: {
         Args: {
           p_description: string | null

@@ -381,7 +381,21 @@ ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 # deletes it on the owner's machine, so CI measures a tree with 28KB fewer
 # literals than ship.py did. The ratchet only ever moves down, so a local pass
 # guarantees a CI pass; do NOT re-measure against the deleted file and raise it.
-SPACING_BASELINE = 1465
+# 1465 -> 1456 on 2026-12-07, NINTH fall, and the only one so far that is not a
+# win: the owner ran that installer, AdminAgentsTab.tsx is gone from the tree,
+# and this is simply the post-deletion measurement the note above predicted.
+# Recorded rather than left as slack, because 9 literals of headroom is enough
+# to absorb a whole new surface in silence -- the report/block pass added 23 raw
+# spacing declarations across ReportMessage.tsx and BlockedPeople.tsx and this
+# ratchet would have stayed green through every one of them. THE SLACK IS THE
+# DEFECT: a ratchet sitting above the tree it measures has stopped ratcheting,
+# so close the gap in the ship that notices it. Those 23 are deliberately NOT
+# token-swapped -- only two (.45rem, .9rem) land within half a pixel of the
+# scale, and all eight falls above say the same thing: Proximity improves by
+# deleting a hand-rolled layout, not by quantizing a literal one site at a time.
+# The report sheet already sits on .ffu-scrim/.ffu-modal, which is the primitive
+# it needed to be on.
+SPACING_BASELINE = 1456
 
 SPACING_PROP = (
     r"(?:gap|rowGap|columnGap|padding|paddingTop|paddingBottom|paddingLeft"
@@ -468,7 +482,18 @@ HAIRLINE_RAW = re.compile(r"1px\s+solid\s+(?:%s)" % HAIR_NEUTRAL)
 # of the 219 are ordinary tints and text colours that migrate cleanly. A rise
 # here still means what a rise at orange's 96 meant: someone typed a literal
 # instead of the token.
-STATUS_BASELINE = 219
+#
+# 219 -> 215 on 2026-12-07. Three of the four came out of ReportMessage.tsx and
+# are worth recording because the ratchet caught them in the ship that typed
+# them, which is the only time this is cheap. The report sheet had been written
+# with `rgba(239,68,68, A)` for its quoted-message rule and for the block
+# checkbox's tint and border -- #ef4444, which is neither #f87171 (dark) nor
+# #dc2626 (light), so the one control on the platform that says "this message is
+# abusive" was tinted a red that belongs to no theme. `--ff-danger-rgb` exists
+# precisely for a tint like this and AdminFlaggedTab three files away was
+# already using it. The fourth is the AdminAgentsTab.tsx deletion landing on the
+# owner's machine (see the SPACING_BASELINE note below for the same effect).
+STATUS_BASELINE = 215
 
 STATUS_RAW = re.compile(r"#22c55e|#f59e0b|#ef4444|#3b82f6"
                         r"|rgba\(\s*34\s*,\s*197\s*,\s*94\b"
