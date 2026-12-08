@@ -60,6 +60,33 @@
 // below is byte-for-byte what v3 did, and no guard reads the three new columns.
 // They are a record of money that has already moved, never an input to a
 // decision about moving it.
+//
+// -- v5 (2026-12-07) ----------------------------------------------------------
+// THE TOP-UP NOW HONOURS `return: "app"`. This was the LAST of the six charging
+// / onboarding functions still rolling its own redirect out of a local `SITE`
+// const and two interpolated strings — the other five have imported
+// ../_shared/returnTo.ts since the mobile build began. The effect of being the
+// odd one out was narrow but total: a client who approved a price increase from
+// the phone got a genuine Stripe Checkout page whose success_url was the
+// WEBSITE's `/client-dashboard`, so paying it dumped them out of the app and
+// into a browser with no way back into the job they had just topped up.
+//
+// What changed is only the pair of URLs. `expires_at` stays — the 2h pin is what
+// bounds `jobs.checkout_started_at`, per v3 above — and the body is now kept
+// rather than destructured away, because `returnTo()` reads `return` off it.
+//
+// ⚠️ THE ENUM IS THE SECURITY PROPERTY, AND IT IS NOT NEGOTIABLE. The only
+// caller-supplied thing that reaches a URL is the string "app", compared with
+// `===`; `job.id` is a value we looked up ourselves. A `success_url` taken from
+// the request body would be an open redirect signed by our own Stripe account,
+// because `verify_jwt=true` is not authentication — the anon key ships in the
+// public JS bundle. An unknown value is the website, never a 400: refusing a
+// charge over a redirect target would let a new app version break payment for
+// everyone still on the old one. Full reasoning in ../_shared/returnTo.ts.
+//
+// MONEY: touches none of the four payout guards. The amount collected, the fee,
+// the commission and `funded_amount` are untouched — only where the browser
+// lands afterwards.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
@@ -67,8 +94,10 @@ import Stripe from "https://esm.sh/stripe@16.12.0?target=deno";
 // A fee recomputed in float dollars lands a cent away from what `price_preview`
 // previewed and what Postgres would say. See ../_shared/money.ts.
 import { feeOn, totalWith, shareOf, payoutAfter, agreedRate } from "../_shared/money.ts";
+// Where Stripe sends someone BACK to. ONE copy of the site origin and of the
+// "web" | "app" enum for every function that opens a Checkout Session.
+import { returnTo, payUrls } from "../_shared/returnTo.ts";
 
-const SITE = "https://freddyfixit.ca";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -95,7 +124,11 @@ Deno.serve(async (req) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return json({ error: "Not signed in" }, 401);
 
-    const { job_id } = await req.json();
+    // The whole body is kept, not destructured away: `returnTo()` reads `return`
+    // off it further down. `?? {}` so a literal `null` body lands on the 400
+    // below rather than throwing into the catch-all as a 500.
+    const body = await req.json();
+    const { job_id } = (body ?? {}) as { job_id?: string };
     if (!job_id) return json({ error: "Missing job_id" }, 400);
 
     const { data: job } = await admin.from("jobs")
@@ -145,9 +178,13 @@ Deno.serve(async (req) => {
       const receiptEmail = profile?.email ?? undefined;
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
-        // /client is not a route — this used to land on the marketing homepage.
-        success_url: `${SITE}/client-dashboard?payment=success&job=${job.id}`,
-        cancel_url: `${SITE}/client-dashboard?payment=cancelled&job=${job.id}`,
+        // Web -> /client-dashboard?payment=…&job=… (what ClientDashboard already
+        // reads); app -> /app/return/payment?status=…&job=…, which AppReturn.tsx
+        // serves for the desktop-browser / no-app-installed case. BOTH are real
+        // routes: the site's 404 is `<Redirect to="/" />`, so a wrong target
+        // doesn't 404, it silently lands a paying client on the homepage. That
+        // is this function's own v3 bug, which is why it is said again here.
+        ...payUrls(returnTo(body), { job: job.id }),
         expires_at: Math.floor(Date.now() / 1000) + 2 * 60 * 60,
         customer_email: receiptEmail,
         line_items: [{
