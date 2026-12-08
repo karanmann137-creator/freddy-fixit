@@ -3,7 +3,7 @@
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
 
--- 271 functions in schema public
+-- 272 functions in schema public
 
 -- _accept_bid_internal(p_bid_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public._accept_bid_internal(p_bid_id uuid)
@@ -10062,6 +10062,76 @@ begin
     'created_request_id', v_convo.created_request_id,
     'history',            v_history
   );
+end;
+$function$;
+
+-- stage_fee_preview(p_milestone_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.stage_fee_preview(p_milestone_id uuid)
+ RETURNS TABLE(stage_amount numeric, fee_rate numeric, fee numeric, total numeric, payout numeric, waived boolean, charged boolean)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_uid     uuid := auth.uid();
+  r         record;
+  v_amount  numeric;
+  v_rate    numeric;
+  v_fee     numeric;
+  v_payout  numeric;
+  v_waived  boolean := false;
+  v_charged boolean;
+begin
+  -- FIRST, before any comparison against auth.uid(). An anonymous caller must
+  -- not reach the `v_uid = r.client_id` tests below, which are NULL and so do
+  -- not fire.
+  if v_uid is null then
+    raise exception 'Sign in to see this stage price.';
+  end if;
+
+  select m.amount, m.seq, m.status, m.client_fee, m.contractor_payout,
+         j.id as job_id, j.client_id, j.contractor_id
+    into r
+  from public.job_milestones m
+  join public.jobs j on j.id = m.job_id
+  where m.id = p_milestone_id;
+
+  -- One message for "no such stage" and "not yours", deliberately: a different
+  -- error for each would turn this into an existence oracle for milestone ids.
+  if not found
+     or not (coalesce(v_uid = r.client_id, false)
+             or coalesce(v_uid = r.contractor_id, false)
+             or coalesce(public.is_admin(), false)) then
+    raise exception 'Not your stage.';
+  end if;
+
+  v_amount  := greatest(coalesce(r.amount, 0), 0);
+  v_charged := r.status is distinct from 'pending';
+
+  if v_charged then
+    -- What was actually charged. Read, never recomputed.
+    v_fee    := round(coalesce(r.client_fee, 0), 2);
+    v_payout := round(coalesce(r.contractor_payout, 0), 2);
+    v_rate   := case when v_amount > 0 then round(v_fee / v_amount, 2) else 0::numeric end;
+    v_waived := v_amount > 0 and v_fee = 0;
+  else
+    -- What create-milestone-payment will charge.
+    if r.seq = 1 then
+      v_waived := coalesce(public.referral_waiver_eligible(r.client_id, r.job_id), false);
+    end if;
+    v_rate   := case when v_waived then 0::numeric else public.platform_fee_rate() end;
+    v_fee    := round(v_amount * v_rate, 2);
+    v_payout := round(v_amount - round(v_amount * public.platform_commission_rate(), 2), 2);
+  end if;
+
+  return query select
+    round(v_amount, 2),
+    v_rate,
+    v_fee,
+    round(v_amount + v_fee, 2),   -- the sum of the two lines the client reads
+    v_payout,
+    v_waived,
+    v_charged;
 end;
 $function$;
 

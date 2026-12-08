@@ -11,9 +11,15 @@
 //
 // Economics per stage mirror the whole-job flow: the client pays the stage
 // amount plus the platform service fee, and on release the contractor is paid
-// the stage amount less commission. The rates are NOT hardcoded here — the fee
-// shown to the client comes from platform_fee_rate() and the payout comes from
-// the milestone row itself, so this panel can never contradict what Stripe does.
+// the stage amount less commission.
+//
+// ⚠️ THE STAGE PRICE IS READ FROM THE SERVER (stage_fee_preview), NOT COMPUTED
+// HERE. This comment used to say the panel "can never contradict what Stripe
+// does" because it read platform_fee_rate() instead of a literal — and that was
+// the wrong test. A correct rate applied by the wrong party is still a
+// prediction: the panel had no way to know that create-milestone-payment waives
+// the fee on seq 1 for a referred client, so it quoted the full 3% above a
+// button that charged nothing extra. A rate is not the whole rule.
 import { useEffect, useState, useCallback } from "react";
 import { Ic } from "@/components/Ic";
 import { supabase } from "@/lib/supabase";
@@ -54,6 +60,23 @@ const DEFAULT_SPLIT = [
   { title: "Substantial", pct: 0.30 },
   { title: "Final", pct: 0.20 },
 ];
+
+// ONE predicate for "which stage can be funded right now", shared by the effect
+// that fetches the server price and by the row that renders the Fund button.
+// It used to be three expressions (canFundIndex / firstPendingId /
+// earlierAllReleased) recombined at the call site, which was fine while there was
+// exactly one reader — adding a second reader is exactly how a gate and the hint
+// beside it start disagreeing. Refunded is terminal too (matches
+// release-payment/refund-milestone), so a refunded earlier stage must not block
+// the next one, and a dispute pauses the whole plan.
+function nextToFund(ms: Milestone[] | null): Milestone | null {
+  if (!ms) return null;
+  if (ms.some(m => m.status === "disputed")) return null;
+  const m = ms.find(x => x.status === "pending");
+  if (!m) return null;
+  const earlierDone = ms.filter(x => x.seq < m.seq).every(x => x.status === "released" || x.status === "refunded");
+  return earlierDone ? m : null;
+}
 
 function suggestStages(total: number) {
   let running = 0;
@@ -96,6 +119,39 @@ export default function MilestonePanel({ job, role, onUpdated, contractBlocked =
       if (Number.isFinite(r) && r >= 0 && r < 0.5) setFeeRate(r);
     });
   }, []);
+
+  // THE SERVER'S OWN ANSWER to "what does this stage cost?" — stage_fee_preview
+  // restates what create-milestone-payment will charge, waiver included. The
+  // browser arithmetic below it stays only as a fallback, because this panel
+  // cannot know about the referral waiver on seq 1: the edge function waives the
+  // fee when referral_waiver_eligible() is true, so a referred client was shown
+  // "Pay $5,000.00 + 3% service fee ($150.00) = $5,150.00" above a button that
+  // charges $5,000.00. It erred in the client's favour, which is exactly why
+  // nobody would ever report it.
+  //
+  // ⚠️ A FAILED READ IS NOT A FREE STAGE, and it must not hide the Fund button
+  // either — null means "fall back to today's rate", never "fee is zero".
+  // The answer CARRIES THE STAGE ID IT IS ABOUT, and the reader below compares it
+  // rather than the effect clearing state on the way in. Two reasons, and the
+  // second is the money one: clearing synchronously in an effect body cascades a
+  // render, and more importantly a stale figure that is merely *not yet
+  // overwritten* would otherwise sit under a different stage's Fund button. An
+  // id that doesn't match reads as "no preview", which falls back to today's rate.
+  const [preview, setPreview] = useState<{ id: string; fee: number; total: number; rate: number; waived: boolean } | null>(null);
+  const fundableId = nextToFund(milestones)?.id ?? null;
+  useEffect(() => {
+    if (!fundableId) return;
+    let live = true;
+    supabase.rpc("stage_fee_preview", { p_milestone_id: fundableId }).then(({ data, error }) => {
+      if (!live || error) return;
+      const row: any = Array.isArray(data) ? data[0] : data;
+      if (!row) return;
+      const fee = Number(row.fee), tot = Number(row.total), rate = Number(row.fee_rate);
+      if (!Number.isFinite(fee) || !Number.isFinite(tot) || !Number.isFinite(rate)) return;
+      setPreview({ id: fundableId, fee, total: tot, rate, waived: row.waived === true });
+    });
+    return () => { live = false; };
+  }, [fundableId]);
 
   // A failed read used to fall through to an empty list, which reads as "there
   // is no plan yet" — so a client whose contractor HAD sent a plan was told to
@@ -149,12 +205,7 @@ export default function MilestonePanel({ job, role, onUpdated, contractBlocked =
 
   const stageSum = stages.reduce((a, s) => a + (Number(s.amount) || 0), 0);
   const sumOk = Math.round(stageSum * 100) === Math.round(total * 100);
-  const canFundIndex = milestones.findIndex(m => m.status === "pending");
   const anyDisputed = milestones.some(m => m.status === "disputed");
-  const firstPendingId = canFundIndex >= 0 ? milestones[canFundIndex].id : null;
-  // Refunded is terminal too (matches release-payment/refund-milestone server logic) —
-  // a refunded earlier stage must not block funding the next one.
-  const earlierAllReleased = (seq: number) => milestones.filter(m => m.seq < seq).every(m => m.status === "released" || m.status === "refunded");
 
   async function run(key: string, fn: () => Promise<void>) {
     if (busyKey) return;
@@ -400,7 +451,14 @@ export default function MilestonePanel({ job, role, onUpdated, contractBlocked =
       <div style={{ display: "flex", flexDirection: "column", gap: ".55rem" }}>
         {milestones.map(m => {
           const meta = STATUS_META[m.status];
-          const isNextToFund = m.id === firstPendingId && earlierAllReleased(m.seq) && !anyDisputed;
+          const isNextToFund = m.id === fundableId;
+          // Server figures when we have them, today's rate when we don't. The
+          // fallback is the old line verbatim, so a slow or failed preview looks
+          // exactly like it did before rather than hiding the button.
+          const pv = preview && preview.id === m.id ? preview : null;
+          const pvRate = pv ? pv.rate : feeRate;
+          const pvFee = pv ? pv.fee : feeOn(m.amount, feeRate);
+          const pvTotal = pv ? pv.total : totalWith(m.amount, feeRate);
           return (
             <div key={m.id} style={{ padding: ".7rem .8rem", borderRadius: "10px", background: "rgba(var(--ff-fg), .04)", border: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: ".5rem" }}>
@@ -413,7 +471,11 @@ export default function MilestonePanel({ job, role, onUpdated, contractBlocked =
                 <>
                   {m.status === "pending" && isNextToFund && (
                     <div style={{ marginTop: ".5rem" }}>
-                      <div style={{ fontSize: ".78rem", color: "rgba(var(--ff-muted), .75)", marginBottom: ".4rem" }}>Pay {money(m.amount)} + {Math.round(feeRate * 1000) / 10}% service fee ({money(feeOn(m.amount, feeRate))}) = <strong>{money(totalWith(m.amount, feeRate))}</strong>. Held safely until you approve this stage.</div>
+                      <div style={{ fontSize: ".78rem", color: "rgba(var(--ff-muted), .75)", marginBottom: ".4rem" }}>
+                        {pv?.waived
+                          ? <>Pay <strong>{money(pvTotal)}</strong>. Your service fee is waived on this job (referral reward). Held safely until you approve this stage.</>
+                          : <>Pay {money(m.amount)} + {Math.round(pvRate * 1000) / 10}% service fee ({money(pvFee)}) = <strong>{money(pvTotal)}</strong>. Held safely until you approve this stage.</>}
+                      </div>
                       {contractBlocked && (
                         <div style={{ display: "flex", alignItems: "center", gap: ".35rem", fontSize: ".76rem", color: "#f59e0b", marginBottom: ".4rem" }}><Ic name="alert-triangle" size={14} />Please sign the service agreement above before funding this stage.</div>
                       )}

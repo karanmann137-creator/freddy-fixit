@@ -350,6 +350,25 @@ INVARIANTS = {
     # find afterwards: `user_blocks` looks identical whether or not the person
     # can see it. An irreversible-by-accident block is worse than no block.
     "src/components/SettingsModal.tsx": ["<BlockedPeople />"],
+    # 2026-12-07: the server's stage price, and it earns its place on the
+    # membership test more cleanly than almost anything above it, because the
+    # fallback that makes a failed read safe swallows a MISSING read identically.
+    #
+    # Drop the rpc and the panel keeps quoting a price: `feeOn(m.amount, feeRate)`
+    # and `totalWith(...)` are still imported, still correct arithmetic, and still
+    # right on every stage except the one that matters. Nothing throws, the number
+    # is plausible, the Fund button works, typecheck is clean. The only symptom is
+    # that a referred client reads "+ 3% service fee" above a button that charges
+    # them nothing extra -- which errs in the client's favour, so it is the one
+    # discrepancy on this platform that is guaranteed never to be reported.
+    #
+    # `preview.id === m.id` is needled beside it for the opposite direction. The
+    # id comparison is what keeps one stage's figures from rendering under
+    # another stage's Fund button while a newer read is in flight; delete it and
+    # the fetch still happens, the fee line still fills in, and the wrong total
+    # shows only during the moment between two reads. A staleness window is not a
+    # state anything can be queried for after the fact.
+    "src/components/MilestonePanel.tsx": ['rpc("stage_fee_preview"', "preview.id === m.id"],
 }
 
 # Needles that must appear a MINIMUM number of times rather than at least once.

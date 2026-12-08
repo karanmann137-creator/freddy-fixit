@@ -4187,6 +4187,18 @@ export type Database = {
         }
         Returns: Json
       }
+      stage_fee_preview: {
+        Args: { p_milestone_id: string }
+        Returns: {
+          charged: boolean
+          fee: number
+          fee_rate: number
+          payout: number
+          stage_amount: number
+          total: number
+          waived: boolean
+        }[]
+      }
       start_job_timer: { Args: { p_job_id: string }; Returns: string }
       stop_job_timer: { Args: { p_job_id: string }; Returns: undefined }
       submit_quote_lead: {
