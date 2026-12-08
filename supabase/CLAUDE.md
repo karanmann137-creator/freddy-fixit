@@ -3,6 +3,8 @@
 Project ref: `kvypmjxbbaaknvddwwai` · URL `https://kvypmjxbbaaknvddwwai.supabase.co`.
 Apply DB changes **live via Supabase MCP tools** (migrations / `execute_sql` / `deploy_edge_function`) — never via the frontend installers. Commit edge-function source to the repo for VCS, but deploying is a separate step. Never put the service-role key anywhere in the repo.
 
+**⚠️ `migrations/` cannot rebuild this database and never could — read `migrations/README.md` before assuming otherwise.** 324 applied against 97 distinct versions here, 67 of those filenames invalid to the CLI, 27 live functions in no file at all. So a preview branch, a `db reset` or a "staging" copy built by replaying it is a confident-looking fake, not a copy. The rebuild path and its two-step apply order are in that README; `schema/tables.sql` is **not** it (its tables, policies and constraints are `--` comments).
+
 ## Schema (public)
 `profiles(id,email,first_name,last_name,phone,role)` — `id` equals `auth.users.id` **by convention only (NO FK)**, so deleting one does not cascade to the other.
 → `contractors(id=profiles.id, specialties[], service_area[], years_of_experience, availability, photo_url, rating, total_jobs, total_earned, status, company_name, licensed, license_number, has_liability_insurance, insurance_provider, insurance_expiry, has_wcb, work_references, rating_* , rating_count, google_reviews_url)`
