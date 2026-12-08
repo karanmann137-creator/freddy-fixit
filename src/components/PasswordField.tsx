@@ -63,7 +63,12 @@ export default function PasswordField({
   // Keep the callback in a ref so the debounce effect doesn't re-fire every
   // time a parent re-renders and hands us a fresh inline arrow function.
   const cbRef = useRef(onBreachChange);
-  cbRef.current = onBreachChange;
+  // Synced in an effect, NOT during render. A ref write in the render body is
+  // the thing React is free to re-order or skip, and it is also what
+  // `react-hooks/refs` flags. The sync effect is declared ABOVE the debounce
+  // effect below on purpose: effects commit in declaration order, and that
+  // effect reads `cbRef.current` on its first line.
+  useEffect(() => { cbRef.current = onBreachChange; });
 
   useEffect(() => {
     if (!meter) return;

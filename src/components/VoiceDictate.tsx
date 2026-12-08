@@ -5,6 +5,17 @@ import { useEffect, useRef, useState } from "react";
 // the textarea keeps working normally everywhere. On Chrome / Edge / Safari it
 // shows a mic button: tap to talk and speech streams into the field via
 // onAppend, with a live caption of what's currently being heard.
+// Whether this browser has the Web Speech API is a FACT ABOUT THE BROWSER, not
+// something to discover after mount. It used to be `setSupported(true)` inside
+// the setup effect, which meant the mic button appeared on a second render —
+// one frame of a missing control, and the cascading render that
+// `react-hooks/set-state-in-effect` exists to flag. One helper, read in two
+// places, so the render and the setup can never disagree about it.
+function speechRecognition(): any {
+  if (typeof window === "undefined") return null;
+  return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+}
+
 export default function VoiceDictate({
   onAppend,
   lang = "en-US",
@@ -12,7 +23,7 @@ export default function VoiceDictate({
   onAppend: (text: string) => void;
   lang?: string;
 }) {
-  const [supported, setSupported] = useState(false);
+  const supported = !!speechRecognition();
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
   const [error, setError] = useState("");
@@ -24,9 +35,8 @@ export default function VoiceDictate({
   useEffect(() => { onAppendRef.current = onAppend; });
 
   useEffect(() => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SR = speechRecognition();
     if (!SR) return;
-    setSupported(true);
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;

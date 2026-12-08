@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ensureUiStyles } from "./ui/uiStyles";
 import { Ic } from "@/components/Ic";
 import FadeImg from "@/components/FadeImg";
@@ -71,17 +71,24 @@ export default function ReportMessage({
   const [err, setErr] = useState<string | null>(null);
   // null = we have not asked yet or could not tell. Never rendered as "0".
   const [live, setLive] = useState<number | null>(null);
-  const [liveAsked, setLiveAsked] = useState(false);
+  // A LATCH, NOT STATE. Its only job is "we have already asked once"; nothing
+  // renders it, so holding it in state bought a second render per tick of the
+  // box and made the effect depend on the flag it sets — the self-feeding shape
+  // `react-hooks/set-state-in-effect` flags. A ref read and written INSIDE an
+  // effect is legal for both that rule and `react-hooks/refs`; the ask still
+  // happens exactly once per mount, and `live` is still state because `live` is
+  // the thing on screen.
+  const asked = useRef(false);
 
   // Ask about work under way only once the block box is ticked — before the
   // block is written, so the warning arrives while the person can still change
   // their mind. `block_user()` returns the same count, but only afterwards,
   // which is the shape of every "are you sure?" that comes too late.
   useEffect(() => {
-    if (!alsoBlock || liveAsked || !senderId) return;
-    setLiveAsked(true);
+    if (!alsoBlock || asked.current || !senderId) return;
+    asked.current = true;
     void liveJobsWith(senderId).then(setLive);
-  }, [alsoBlock, liveAsked, senderId]);
+  }, [alsoBlock, senderId]);
 
   const submit = async () => {
     if (!reason) { setErr("Please choose what was wrong with the message."); return; }

@@ -5,7 +5,16 @@ import PasswordField from "@/components/PasswordField";
 
 export default function UpdatePassword() {
   const [, setLocation] = useLocation();
-  const [phase, setPhase] = useState<"checking" | "ready" | "invalid" | "done">("checking");
+  // Seeded from the URL in the INITIALISER, not in the mount effect. If Supabase
+  // redirected back with an explicit error in the hash (the link truly expired),
+  // that is a fact the very first render already has — reading it in an effect
+  // instead meant one commit of "Checking your link…" followed by "invalid" a
+  // frame later, which is both a flash of the wrong screen and the cascading
+  // render `react-hooks/set-state-in-effect` flags. `window.location.hash` is
+  // read once at mount rather than on every render, so it stays pure.
+  const [phase, setPhase] = useState<"checking" | "ready" | "invalid" | "done">(
+    () => (/error=|error_code=/.test(window.location.hash || "") ? "invalid" : "checking"),
+  );
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [error, setError] = useState("");
@@ -17,10 +26,9 @@ export default function UpdatePassword() {
     let settled = false;
     const ready = () => { if (!settled) { settled = true; setPhase("ready"); } };
 
-    // If Supabase redirected back with an explicit error in the URL (e.g. the link
-    // truly expired), don't make the user wait — show invalid right away.
-    const hash = window.location.hash || "";
-    if (/error=|error_code=/.test(hash)) { setPhase("invalid"); return; }
+    // Already settled by the initialiser above — the link carried an explicit
+    // error, so there is nothing to wait for and no listener worth registering.
+    if (phase === "invalid") return;
 
     supabase.auth.getSession().then(({ data }) => { if (data.session) ready(); });
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {

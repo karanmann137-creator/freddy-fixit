@@ -102,7 +102,19 @@ jobs:
       - name: Lint ratchet
         if: always()
         env:
-          LINT_BASELINE: "91"
+          # 91 -> 89 on 2026-12-08. Seven errors were fixed in that pass; the
+          # count only fell by seven from 96 because relocating AdminDashboard's
+          # load-on-mount effect below `loadAll`'s own declaration (a real TDZ
+          # hazard, `react-hooks/immutability`) let the linter finally resolve the
+          # call and see the `setLoading(true)` inside it — one error traded for
+          # another, net zero for that file. Deliberately NOT fixed, and the
+          # reasons are in each file: the `photoNudged` ref read in render
+          # (NewRequest, ClientOnboarding — 10 errors) is a documented
+          # double-press guard whose lint-clean form needs two flags for one
+          # fact, and the six `Date.now()`-in-render sites in the two dashboards
+          # need a shared ticker hook, which is a behaviour change in the two
+          # most fragile files and belongs in its own ship.
+          LINT_BASELINE: "89"
         run: |
           n=$(npx eslint . -f json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).reduce((a,f)=>a+f.errorCount,0)))')
           echo "eslint errors: $n (baseline $LINT_BASELINE)"

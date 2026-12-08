@@ -126,7 +126,11 @@ export function draftWorthOffering(d: Record<string, unknown> | null): boolean {
  */
 export function useDraftAutosave(key: string, data: Record<string, unknown>, enabled: boolean) {
   const latest = useRef(data);
-  latest.current = data;
+  // Synced in an effect, not during render — a ref write in the render body is
+  // what `react-hooks/refs` flags, and it is the one React may re-order.
+  // Ordering against the debounce effect below is NOT load-bearing here: the
+  // ref is read 600ms later, inside the timeout, long after both have run.
+  useEffect(() => { latest.current = data; });
   useEffect(() => {
     if (!enabled) return;
     const t = setTimeout(() => writeDraft(key, latest.current), 600);

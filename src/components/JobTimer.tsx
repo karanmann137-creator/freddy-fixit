@@ -21,7 +21,18 @@ export default function JobTimer({ job, role, hourlyRate, onBill, onError }: {
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [, setTick] = useState(0); // re-render each second while running
+  // The clock itself, held as state and advanced by the interval below. This
+  // used to be a bare counter whose only job was to force a re-render so that a
+  // `Date.now()` down in the total would re-read — which is a clock read DURING
+  // RENDER, the thing `react-hooks/purity` flags: the same render can return a
+  // different number twice, so nothing downstream may be cached. Reading the
+  // clock in the interval instead is the same once-a-second cadence with the
+  // impurity moved out of render.
+  //
+  // It is seeded at mount, so for up to one second after a timer is started the
+  // running leg measures from a stale `now` — `Math.max(0, …)` already clamps
+  // that to a 0 contribution, and the next tick corrects it.
+  const [now, setNow] = useState(() => Date.now());
 
   // A failed read used to fall through to an empty list, so a contractor with a
   // timer already running was shown "0m" and a Start button. Track the failure
@@ -45,13 +56,13 @@ export default function JobTimer({ job, role, hourlyRate, onBill, onError }: {
 
   useEffect(() => {
     if (!running) return;
-    const t = window.setInterval(() => setTick(n => n + 1), 1000);
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [running?.id]);
 
   const totalMs = logs.reduce((t, l) => {
     const start = new Date(l.started_at).getTime();
-    const end = l.ended_at ? new Date(l.ended_at).getTime() : Date.now();
+    const end = l.ended_at ? new Date(l.ended_at).getTime() : now;
     return t + Math.max(0, end - start);
   }, 0);
   const hours = totalMs / 3600000;

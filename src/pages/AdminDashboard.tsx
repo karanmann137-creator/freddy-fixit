@@ -400,8 +400,8 @@ export default function AdminDashboard() {
   // One box, several tabs — so the query is cleared whenever the tab changes.
   useEffect(() => { setSearch(""); }, [tab]);
 
-  // Load once on mount. Paging does NOT come through here — see `loadPage`.
-  useEffect(() => { loadAll(); }, []);
+  // NOTE: the load-once-on-mount effect used to sit here, ABOVE `loadAll`'s own
+  // declaration. It now sits immediately below it — see the note there.
 
   /**
    * ⚠️ A FAILED READ IS NOT AN EMPTY RESULT, AND A THROWN READ IS NOT EITHER.
@@ -672,6 +672,19 @@ export default function AdminDashboard() {
       setLoading(false);
     }
   };
+
+  /**
+   * Load once on mount. Paging does NOT come through here — see `loadPage`.
+   *
+   * ⚠️ IT SITS BELOW `loadAll`, AND THAT IS THE POINT. It used to sit ~100
+   * lines above the declaration, which `react-hooks/immutability` flags: a
+   * `const` arrow is not hoisted, so the effect captured the binding before it
+   * was initialised. It happened to work only because the effect body runs
+   * after the whole render pass — move the call anywhere that runs DURING
+   * render and it is a TDZ throw with nothing to point at. Keep a reference
+   * below its declaration.
+   */
+  useEffect(() => { loadAll(); }, []);
 
   const pageCount = (which: "requests"|"jobs") => Math.max(1, Math.ceil((counts[which] || 0) / PAGE_SIZE));
   /** Move a list to a page. `loadPage` owns both the read and the page number,

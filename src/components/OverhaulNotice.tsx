@@ -59,14 +59,24 @@ export default function OverhaulNotice() {
   const [dismissed, setDismissed] = useState(() => {
     try { return sessionStorage.getItem(DISMISS_KEY) === "1"; } catch { return false; /* private mode */ }
   });
-  const [open, setOpen] = useState(false);
+  // OPEN IS KEYED TO THE ROUTE IT WAS OPENED ON, rather than being a bare
+  // boolean that a navigation effect has to remember to clear. A link inside the
+  // copy leaves an orphaned overlay covering the page it just went to, and the
+  // old fix was `useEffect(() => { setOpen(false); }, [loc])` — correct, but a
+  // second source of truth for "is the panel up" that only agreed with the first
+  // one a render later, which is the cascading render
+  // `react-hooks/set-state-in-effect` exists to flag. Derived this way the panel
+  // closes on navigation BY CONSTRUCTION: there is no frame in which `loc` has
+  // moved on and the overlay is still up, and no effect to forget.
+  const [openAt, setOpenAt] = useState<string | null>(null);
+  const open = openAt === loc;
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   // Escape closes. Registered only while open so this isn't a permanent global
   // key listener on every page of the site.
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpenAt(null); };
     window.addEventListener("keydown", onKey);
     // Move focus into the panel so a keyboard or screen-reader user isn't left
     // behind on the strip reading a dialog they can't reach.
@@ -74,9 +84,7 @@ export default function OverhaulNotice() {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  // Navigating away closes the panel — otherwise a link inside the copy leaves
-  // an orphaned overlay covering the page it just went to.
-  useEffect(() => { setOpen(false); }, [loc]);
+  // Navigating away closes the panel — see `openAt` above. It needs no effect.
 
   const quiet = status.mode === "waitlist" || status.mode === "paused";
   const routeHidden = HIDE_ON.some(p => loc === p || loc.startsWith(p + "/"));
@@ -106,7 +114,7 @@ export default function OverhaulNotice() {
           <button
             type="button"
             className="ff-ovl-text ff-ovl-btn"
-            onClick={() => setOpen(true)}
+            onClick={() => setOpenAt(loc)}
             aria-haspopup="dialog"
             aria-expanded={open}
           >
@@ -127,7 +135,7 @@ export default function OverhaulNotice() {
       {open && (
         <div
           className="ff-ovlp-back"
-          onClick={() => setOpen(false)}
+          onClick={() => setOpenAt(null)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="ff-ovlp-title"
@@ -142,7 +150,7 @@ export default function OverhaulNotice() {
                 type="button"
                 ref={closeRef}
                 className="ff-ovlp-x"
-                onClick={() => setOpen(false)}
+                onClick={() => setOpenAt(null)}
                 aria-label="Close"
               >&times;</button>
             </div>
