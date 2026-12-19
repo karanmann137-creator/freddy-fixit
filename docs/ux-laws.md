@@ -219,6 +219,65 @@ decision into a 6-way plus a 6-way.
 pro invent one "would quietly hand them a trade we never send them jobs for." **Keep that
 asymmetry;** it is matching logic wearing a UI constraint.
 
+## Progressive disclosure — a control appears only when it can be used (owner rule, 2026-12-19)
+
+Owner's words: *"a button should only show up once the person needs to use it, otherwise it
+should stay hidden so the space does not feel so cluttered and overwhelming."* This is the
+default for every surface, and it binds hardest on the dashboards, where a card can carry a
+dozen actions of which one is live.
+
+It is Hick's Law applied to **actions** rather than options, and it is the same instinct
+`AttentionCard` already has — returning **null** when empty, because a chunk spent on nothing
+is worse than a missing chunk. Generalise that: a disabled button, a greyed tile, a "not
+available yet" pill and a tooltip explaining why you can't click are all chunks spent on
+nothing. Delete them.
+
+**But hiding has a failure mode that disabling does not, and it is the expensive one here.**
+A control that is absent and a control that was *dropped* look identical — to the user, to
+`npm run typecheck`, and to `platform_health_check()`, which reads rows and cannot see a
+button. This repo has already paid for that twice: the superset installer that dropped the
+`<ContractPanel/>` mounts made **every job unpayable with no error anywhere**, and `c12d446`
+dropped `position:fixed` from the chat bubble while every check stayed green. Progressive
+disclosure is a machine for manufacturing that bug class on purpose. So:
+
+**Three states, not two. Decide which one you are in before you hide anything.**
+
+1. **Not needed yet, and we know it** — hide. This is the rule, and it is most of the cases:
+   the balance-payment button before the deposit clears, "leave a review" before completion,
+   the reschedule prompt on a job with no visit booked.
+2. **Needed but blocked, and we know why** — do not render a dead control; render **the
+   reason**, with the thing that clears it. `contract_ready()` and `job_money_block()` already
+   return plain English for exactly this, and the existing corollary stands unchanged: *a
+   control that can never succeed is worse than no control*, and the note must be keyed on the
+   thing it claims, not on the predicate that hid the button.
+3. **We could not tell** — a failed read, a dropped connection, a lapsed session. **Never
+   hide on unknown.** That is the endless-spinner and the unreachable-feature at once. Render
+   `ui/DeadEnd` with a way out. `getMyProfile` returning `ok:false`, and the
+   `contractsFailed` / `expensesFailed` / `jobLoadFailed` suppressions, are all this case
+   handled correctly — they suppress the *nudge*, they do not assert a zero.
+
+**The predicate that hides a control is one of the shared ones, never a fresh inline test.**
+`photosMissing(job)`, `canWithdraw(job)`, `canRemoveRequest(req, job)`, `addressMissing(job)`,
+`chatReadOnly(job)`, `jobFullyFunded(job)` exist so a gate, a dimmed button, a hint and an
+attention card can never disagree. Hiding multiplies the number of surfaces that must agree,
+so it raises the value of that rule rather than lowering it. A hand-rolled `{x && <Button/>}`
+with its own notion of `x` is how a button goes missing for a month.
+
+**A load-bearing control moved behind a predicate earns a needle in
+`tools/check_mounts.py`.** The membership test there is *"its absence must be invisible at
+runtime"* — which is now the literal design goal of every control this rule touches. That is
+not an argument against the rule; it is the tax it comes with.
+
+**Not mechanised on purpose.** A checker cannot tell a deliberate `{needsX && <Button/>}` from
+an accidental one — the shapes are identical — so a "find hidden controls" sweep would flag
+most of both dashboards and teach everyone to skip it, the same reason the 0-rows sweep was
+designed and rejected. The enforcement is the three-state question above, asked at review.
+
+**Where this rule does NOT apply:** navigation, and anything whose absence removes the only
+route to a feature. A tab that vanishes because its list is empty is not tidy, it is a dead
+end with no door — *"a form that is correct, granted and gated correctly can still be
+unreachable, and nothing reports it."* Empty states belong inside a tab, not instead of it.
+
 ## Miller's Law and Serial Position — one mechanism, two laws
 
 `<AttentionCard max={3}>` on the client side (`ClientDashboard.tsx:2187`) and `max={4}` on the

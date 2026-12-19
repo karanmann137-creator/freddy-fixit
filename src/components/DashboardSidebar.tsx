@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { Ic, type IconName } from "@/components/Ic";
 // cx and the .ffd-navsec rule both live in the ui/ sheet. Importing from
 // uiStyles also injects it, which is what guarantees the caption is styled on
 // a dashboard that happens to mount no other primitive.
 import { cx } from "@/components/ui/uiStyles";
+import { useNarrow } from "@/lib/useNarrow";
 
 /**
  * `section` is the optional caption this item groups under. Items with no
@@ -47,7 +48,11 @@ export default function DashboardSidebar({
   onSelect: (key: string) => void;
   title?: string;
 }) {
-  const [narrow, setNarrow] = useState<boolean>(typeof window !== "undefined" ? window.innerWidth < 780 : false);
+  // The ONE chrome breakpoint (src/lib/useNarrow.ts). This used to be a local
+  // `innerWidth < 780` plus a resize effect, duplicated verbatim in Skeleton's
+  // railWidth() so the loading shell would land on the same geometry -- two
+  // literals that stayed equal only until someone moved one of them.
+  const narrow = useNarrow();
   const [expanded, setExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(
     typeof window !== "undefined" && localStorage.getItem(COLLAPSE_KEY) === "1"
@@ -61,12 +66,6 @@ export default function DashboardSidebar({
     setTip({ label, top: r.top + r.height / 2, left: r.right + 8 });
   };
   const hideTip = () => setTip(null);
-
-  useEffect(() => {
-    const onResize = () => setNarrow(window.innerWidth < 780);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   const toggleCollapsed = () => setCollapsed(c => {
     const next = !c;

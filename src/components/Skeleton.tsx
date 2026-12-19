@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { isNarrow } from "@/lib/useNarrow";
 
 /**
  * Skeleton loaders.
@@ -149,15 +150,24 @@ export function StalledNotice({ after = 12000 }: { after?: number }) {
 /**
  * The rail width the real sidebar is about to render at.
  *
- * DashboardSidebar decides this from exactly two inputs -- `innerWidth < 780`
- * and the `ff_sidebar_collapsed` preference -- so the shell reads the same two
- * and lands on the same number. Guessing instead (a fixed 64px rail, say)
- * would make the whole page shunt sideways the moment real data arrived, which
- * is the specific jolt a skeleton exists to prevent.
+ * DashboardSidebar decides this from exactly two inputs -- the narrow
+ * breakpoint and the `ff_sidebar_collapsed` preference -- so the shell reads
+ * the same two and lands on the same number. Guessing instead (a fixed 64px
+ * rail, say) would make the whole page shunt sideways the moment real data
+ * arrived, which is the specific jolt a skeleton exists to prevent.
+ *
+ * The breakpoint is imported, not spelled: this function and the sidebar used
+ * to each carry their own `780` literal, which stayed equal only until someone
+ * moved one of them.
+ *
+ * `bottomNav` is for a dashboard that renders a bottom bar on a phone instead
+ * of a rail (the client, since 2026-12-19). "0px" rather than a skipped render
+ * so there is ONE answer to "how wide is the rail" -- a second boolean beside
+ * this string is how the shell and the page start disagreeing.
  */
-function railWidth(): string {
+function railWidth(bottomNav: boolean): string {
   if (typeof window === "undefined") return "232px";
-  if (window.innerWidth < 780) return "56px";
+  if (isNarrow()) return bottomNav ? "0px" : "56px";
   let collapsed = false;
   try { collapsed = window.localStorage.getItem("ff_sidebar_collapsed") === "1"; } catch { /* private mode */ }
   return collapsed ? "64px" : "232px";
@@ -174,20 +184,27 @@ function railWidth(): string {
  *
  * `rows` is the number of card placeholders. Three is roughly what both
  * dashboards open with once "Needs your attention" has rendered.
+ *
+ * `bottomNav` says this dashboard puts its phone chrome at the BOTTOM instead
+ * of in a rail, so the shell reserves no rail on a phone.
  */
-export function DashboardSkeleton({ rows = 3 }: { rows?: number }) {
+export function DashboardSkeleton({ rows = 3, bottomNav = false }: { rows?: number; bottomNav?: boolean }) {
   // The delay lives HERE, not at the call site. Every consumer renders this
   // from inside an `if (loading)` early return, and a hook above an early
   // return is a hook-order break waiting to happen the first time someone
   // reorders the branches.
   const ready = useDelayed(120);
-  const w = railWidth();
+  const w = railWidth(bottomNav);
   if (!ready) return null;
   return (
     <div aria-busy="true" aria-live="polite">
       <span className="ff-sr-only">Loading your dashboard</span>
       <div style={{ height: "3.75rem" }} />
       <div style={{ display: "flex", alignItems: "flex-start" }}>
+        {/* A 0px rail is not a narrow rail -- rendered at zero width it would
+            still paint its hairline border down the left edge of the content,
+            which is a line the real page does not have. */}
+        {w !== "0px" && (
         <div
           aria-hidden="true"
           style={{
@@ -205,6 +222,7 @@ export function DashboardSkeleton({ rows = 3 }: { rows?: number }) {
             </div>
           ))}
         </div>
+        )}
 
         <div style={{ flex: 1, minWidth: 0 }}>
           <div

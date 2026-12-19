@@ -15,7 +15,7 @@ export type IconName =
   | "key" | "refrigerator" | "trowel" | "download"
   | "star" | "check" | "menu" | "info" | "repeat" | "file"
   | "eye" | "eye-off" | "flag" | "shield-off"
-  | "chevron-down" | "chevron-up";
+  | "chevron-down" | "chevron-up" | "chevron-left" | "plus";
 
 type IcProps = {
   name: IconName;
@@ -104,6 +104,14 @@ const ICONS: Record<IconName, React.ReactNode> = {
   // reads as a different affordance.
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   "chevron-up": <path d="m18 15-6-6-6 6" />,
+  // Added 2026-12-19 for the client dashboard's bottom bar: `chevron-left` is
+  // the Back control on the morphed bar and `plus` is the centre New Request
+  // action. Both had to be ADDED rather than picked — a name not in this map
+  // renders BLANK with no error, so the one escape from a morphed bar would
+  // have been an invisible button, and the primary action of the whole
+  // dashboard an empty circle.
+  "chevron-left": <path d="m15 18-6-6 6-6" />,
+  plus: <><path d="M5 12h14" /><path d="M12 5v14" /></>,
 };
 
 // `color` RIDES CSS, NOT THE PRESENTATION ATTRIBUTE (2026-11-08), and that one

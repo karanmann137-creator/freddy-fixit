@@ -83,12 +83,14 @@ export default function ChatWidget() {
       {/* Chat panel */}
       {open && (
         <div style={{
-          // max(), not a sum. --ff-fsb-h is the measured height of
-          // FinishSignupBanner, and that measurement ALREADY includes the
-          // safe-area inset in its own bottom padding — so adding env() to it
-          // would count the home indicator twice and leave a 34px gap under
-          // the panel whenever the banner is up. max() picks whichever single
-          // obstacle is taller: the banner, or the gesture strip.
+          // max() against env(), but a SUM of the two bars. --ff-fsb-h
+          // (FinishSignupBanner) and --ff-botnav-h (the client dashboard's phone
+          // nav) are measured heights that each ALREADY include the safe-area
+          // inset in their own bottom padding — so adding env() on top would
+          // count the home indicator twice and leave a 34px gap under the panel.
+          // They stack on each other though, so they add: max() picks whichever
+          // is taller between "every bar that is up" and the bare gesture strip,
+          // and both vars default to 0px where neither is mounted.
           // ⚠️ position:"fixed" is LOAD-BEARING and was dropped by c12d446 (the
           // mobile-edge pass) when this line was split to add the comment below.
           // Without it bottom/right/zIndex are all inert, so the panel fell into
@@ -97,7 +99,7 @@ export default function ChatWidget() {
           // offset properties still read as if they were doing something — which
           // is why it shipped. Never split this declaration off from its offsets.
           position: "fixed",
-          bottom: "calc(5.5rem + max(var(--ff-fsb-h, 0px), env(safe-area-inset-bottom, 0px)))",
+          bottom: "calc(5.5rem + max(var(--ff-fsb-h, 0px) + var(--ff-botnav-h, 0px), env(safe-area-inset-bottom, 0px)))",
           left: "1.5rem",
           // 360px + the 1.5rem left offset overflowed a 360px-wide phone.
           width: "min(360px, calc(100vw - 3rem))", maxHeight: "min(520px, calc(100vh - 9rem))",
@@ -237,13 +239,14 @@ export default function ChatWidget() {
         onClick={() => setOpen(o => !o)}
         aria-label={open ? "Close chat" : "Open chat"}
         style={{
-          // max() for the same reason as the panel above — --ff-fsb-h already
-          // contains the inset, so a sum would double-count it.
+          // Same arithmetic as the panel above — the bars sum, env() is the
+          // max() alternative, and neither bar's height may have env() added to
+          // it because each already contains the inset.
           // ⚠️ Same dropped position:"fixed" as the panel above — see that
           // comment. Unfixed, the bubble landed inline at the top of the page,
           // overlapping the logo in the nav.
           position: "fixed",
-          bottom: "calc(1.5rem + max(var(--ff-fsb-h, 0px), env(safe-area-inset-bottom, 0px)))",
+          bottom: "calc(1.5rem + max(var(--ff-fsb-h, 0px) + var(--ff-botnav-h, 0px), env(safe-area-inset-bottom, 0px)))",
           left: "1.5rem",
           width: 56, height: 56, borderRadius: "50%", border: "none",
           background: open ? "rgba(var(--ff-fg), .1)" : "linear-gradient(135deg, var(--ff-c10), var(--ff-accent-400))",

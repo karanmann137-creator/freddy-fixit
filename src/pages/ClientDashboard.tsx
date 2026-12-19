@@ -69,6 +69,8 @@ import VerifiedMarks, { type VerifyFlags } from "@/components/VerifiedMarks";
 import BidChat from "@/components/BidChat";
 import type { Grade } from "@/lib/servicePricing";
 import DashboardSidebar, { type SidebarItem } from "@/components/DashboardSidebar";
+import DashboardBottomBar, { type BottomNavItem } from "@/components/DashboardBottomBar";
+import { useNarrow } from "@/lib/useNarrow";
 import { SettingsPanel } from "@/components/SettingsModal";
 import MessagesInbox, { partyName } from "@/components/MessagesInbox";
 import { useConversations, chatReadOnly, chatClosedReason, CHAT_AS_CLIENT, type Conversation } from "@/lib/chatUnread";
@@ -121,6 +123,43 @@ function visibleNav(opts: { pros: number; plans: number; past: number }): Sideba
   if (opts.plans > 0) show.add("recurring");
   if (opts.past > 0)  show.add("history");
   return CLIENT_NAV.filter(it => show.has(String(it.key)));
+}
+
+/**
+ * The same nav, shaped for a phone's bottom bar (owner, 2026-12-19).
+ *
+ * The sidebar's flat list of up to six items does not survive being laid on its
+ * side: six cells on a 380px screen is a 60px target with a two-line label, and
+ * the owner's report was that the dashboard "seems very easy for users to get
+ * confused". His instruction was to put the earned tabs inside Account —
+ * "history can move inside account" — and to have the bar itself change when
+ * you go in, with an arrow back.
+ *
+ * ⚠️ THIS IS A VIEW OF `visibleNav()`, NOT A SECOND OPINION ABOUT IT. The
+ * hide-until-needed filtering happens once, upstream, and this function only
+ * re-parents what survived. Deciding here which children to show would give the
+ * phone and the desktop two different answers to "has this client earned a
+ * History tab", and the one that is wrong would be the one nobody is looking at.
+ *
+ * Account's children are therefore whatever came through, which means a brand
+ * new client reaches Account holding only itself — and `DashboardBottomBar`
+ * refuses to morph for a single child, so that client taps Account and simply
+ * lands on Account. There is no "1 item" menu and no empty drawer.
+ */
+function phoneNav(opts: { pros: number; plans: number; past: number }): BottomNavItem[] {
+  const vis = visibleNav(opts);
+  const has = (k: string) => vis.some(it => String(it.key) === k);
+  const INSIDE_ACCOUNT = ["profile", "pros", "recurring", "history"];
+  const pick = (k: string): BottomNavItem | null => {
+    const it = CLIENT_NAV.find(n => String(n.key) === k);
+    return it ? { key: String(it.key), label: String(it.label), icon: it.icon as IconName } : null;
+  };
+  const kids = INSIDE_ACCOUNT.filter(has).map(pick).filter(Boolean) as BottomNavItem[];
+  const top: BottomNavItem[] = [];
+  const req = pick("requests"); if (req) top.push({ ...req, label: "Requests" });
+  if (has("messages")) { const m = pick("messages"); if (m) top.push(m); }
+  top.push({ key: "profile", label: "Account", icon: "user", children: kids });
+  return top;
 }
 
 function QuoteBreakdownView({ row, assumptionsKey = "assumptions" }: { row: any; assumptionsKey?: string }) {
@@ -272,6 +311,11 @@ export default function ClientDashboard() {
   const [toast, setToast]           = useState<{ kind:"err"|"ok"; text:string }|null>(null);
   const [activeTab, setActiveTab]   = useState<ClientTab>("requests");
   const tabAnim = useEnterAnim(activeTab); // replays a 220ms fade+rise on tab change; nothing remounts
+  // Phone or not. One predicate, shared with the skeleton below, so the loading
+  // shell reserves the same geometry the real render is about to use — a rail on
+  // one and a bottom bar on the other would shunt the whole column 232px sideways
+  // the moment data arrives, which is the exact jolt a skeleton exists to prevent.
+  const narrow = useNarrow();
   const toastTimer = useRef<number | null>(null);
   const notify = (text: string, kind: "err" | "ok" = "err") => {
     setToast({ kind, text });
@@ -2083,9 +2127,12 @@ export default function ClientDashboard() {
   // strip and content column land where the real ones are about to, so nothing
   // jumps when the data arrives. DashboardSkeleton renders NOTHING for its
   // first 120ms, so a warm load still looks instant.
+  // `bottomNav` because this dashboard's phone chrome is the bar at the bottom,
+  // not a rail — the shell must reserve 0px, or the content column slides 56px
+  // left the instant the real render replaces it.
   if (loading) return (
     <DashShell>
-      <DashboardSkeleton />
+      <DashboardSkeleton bottomNav />
     </DashShell>
   );
 
@@ -2417,10 +2464,19 @@ export default function ClientDashboard() {
   // it back: the press lives in ONE place now, which is what makes
   // "byte-identical across the three dashboards" structural instead of an
   // obligation someone has to keep remembering.
+
+  // The earned-tab counts, resolved ONCE. Both navs read them, so the phone and
+  // the desktop cannot disagree about whether this client has a History tab.
+  const navCounts = {
+    pros: pros.length,
+    plans: plans.length,
+    past: requests.filter(r => r.status === "completed" || r.status === "cancelled").length,
+  };
+  const navItems = visibleNav(navCounts);
   return (
     <DashShell>
       {toast && (
-        <div onClick={() => setToast(null)} className="ff-toast-in" style={{ position:"fixed", left:"50%", bottom:"calc(1.5rem + max(var(--ff-fsb-h, 0px), env(safe-area-inset-bottom, 0px)))", transform:"translateX(-50%)", zIndex:9999, maxWidth:"90vw", padding:".8rem 1.1rem", borderRadius:"12px", cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:".9rem", lineHeight:1.45, color:"#fff", background: toast.kind==="ok" ? "#1c6b39" : "#8a2020", border:"1px solid " + (toast.kind==="ok" ? "rgba(var(--ff-success-rgb), .55)" : "rgba(var(--ff-danger-rgb), .55)"), boxShadow:"0 10px 34px rgba(0,0,0,.4)" }}>{toast.text}</div>
+        <div onClick={() => setToast(null)} className="ff-toast-in" style={{ position:"fixed", left:"50%", bottom:"calc(1.5rem + max(var(--ff-fsb-h, 0px) + var(--ff-botnav-h, 0px), env(safe-area-inset-bottom, 0px)))", transform:"translateX(-50%)", zIndex:9999, maxWidth:"90vw", padding:".8rem 1.1rem", borderRadius:"12px", cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:".9rem", lineHeight:1.45, color:"#fff", background: toast.kind==="ok" ? "#1c6b39" : "#8a2020", border:"1px solid " + (toast.kind==="ok" ? "rgba(var(--ff-success-rgb), .55)" : "rgba(var(--ff-danger-rgb), .55)"), boxShadow:"0 10px 34px rgba(0,0,0,.4)" }}>{toast.text}</div>
       )}
 
       {/* Clears the fixed TopNav. The height is MEASURED and published by
@@ -2429,16 +2485,20 @@ export default function ClientDashboard() {
           breakpoint or the user's text size moved it. */}
       <div style={{ height: "var(--ff-topnav-h)" }} />
       <div style={{ display:"flex", alignItems:"flex-start" as const }}>
-        <DashboardSidebar
-          items={visibleNav({
-            pros: pros.length,
-            plans: plans.length,
-            past: requests.filter(r => r.status === "completed" || r.status === "cancelled").length,
-          }).map(it => (it.key === "messages" && msgUnread > 0 ? { ...it, badge: msgUnread } : it))}
-          active={activeTab}
-          onSelect={(k) => setActiveTab(k as ClientTab)}
-          title="Dashboard"
-        />
+        {/* ⚠️ On a phone the sidebar is NOT rendered at all — the bottom bar at
+            the end of this shell replaces it, and with it the ☰ menu button the
+            owner asked to be rid of. The sidebar itself is untouched because
+            the contractor and admin dashboards share it; changing its narrow
+            behaviour would have moved their chrome too, in a ship that names
+            only the client. */}
+        {!narrow && (
+          <DashboardSidebar
+            items={navItems.map(it => (it.key === "messages" && msgUnread > 0 ? { ...it, badge: msgUnread } : it))}
+            active={activeTab}
+            onSelect={(k) => setActiveTab(k as ClientTab)}
+            title="Dashboard"
+          />
+        )}
         <div style={{ flex:1, minWidth:0 }}>
 
       {/* THE PASS. This replaced a "Welcome, <name> / Here's what's happening
@@ -3600,8 +3660,26 @@ export default function ClientDashboard() {
 
         {activeTab === "history" && <ClientHistoryTab requests={requests} histFilter={histFilter} search={search} histLimit={histLimit} setHistFilter={setHistFilter} setHistLimit={setHistLimit} setSearch={setSearch} setSelectedReqId={setSelectedReqId} setActiveTab={setActiveTab} busyReq={busyReq} removeRequest={removeRequest} stmtYears={spendFailed ? [] : spendYears()} openPeriodStatement={openPeriodStatement} />}
       </DashContent>
+        {/* Clears the fixed bottom bar. Measured, not assumed: the morphed state
+            is taller, and the coarse-pointer font floor can wrap a label. A
+            hardcoded rem here is the same stale-constant bug the top nav had. */}
+        {narrow && <div aria-hidden="true" style={{ height: "calc(var(--ff-botnav-h, 0px) + 1rem)" }} />}
         </div>
       </div>
+
+      {/* The phone nav. `primary` is the one job this whole surface exists for —
+          posting a request — and it is the only accent-filled control in the
+          top-level state, which is why JobSwitcher's "+ NEW" chip is not a
+          duplicate to be removed: it posts from inside the request strip, where
+          a client comparing two jobs already is. */}
+      {narrow && (
+        <DashboardBottomBar
+          items={phoneNav(navCounts).map(it => (it.key === "messages" && msgUnread > 0 ? { ...it, badge: msgUnread } : it))}
+          active={activeTab}
+          onSelect={(k) => setActiveTab(k as ClientTab)}
+          primary={{ label: "New", icon: "plus", onPress: () => setLocation("/client-onboarding") }}
+        />
+      )}
 
       {bidChat && profile && (
         <BidChat

@@ -90,6 +90,21 @@ INVARIANTS = {
         # nobody would report quickly, because it is wanted rarely and urgently
         # -- the worst combination for a silently dropped mount.
         "openCompletionCert(activeJob)",
+        # 2026-12-19: the client's ENTIRE navigation on a phone. The sidebar is
+        # now rendered only when `!narrow`, so if this mount goes, a phone gets a
+        # dashboard with no nav at all -- no Messages, no Account, no History, no
+        # Settings, and no way to post a second request except the JobSwitcher
+        # chip. Invisible in the usual way and then some: typecheck is clean (the
+        # sidebar branch still compiles and still renders on the owner's
+        # desktop), the build is clean, every RPC behind every tab still works,
+        # and nobody on a Mac can see anything wrong. The one person who would
+        # notice is a client on a phone, which is every client.
+        #
+        # This is also the first entry whose absence is invisible because of a
+        # BREAKPOINT rather than a branch of state -- the two mounts are
+        # mutually exclusive by viewport, so a half-dropped pair reads as working
+        # on whichever half you happen to be looking at.
+        "<DashboardBottomBar",
         # 2026-11-29: the ONLY surface that can run a milestone job, needled on
         # all three dashboards because each role owns a different step of the one
         # flow -- contractor proposes, client approves the plan then funds and
@@ -269,6 +284,25 @@ INVARIANTS = {
     # Two needles because the panel and the bubble are separate style objects
     # and were broken independently by the same edit. Count them: 2.
     "src/components/ChatWidget.tsx": ['position: "fixed"'],
+    # 2026-12-19. Three needles, all of them the ChatWidget shape rather than a
+    # mount, on the component that IS the client's phone navigation:
+    #
+    #   position: "fixed"  -- same declaration, same reason, same disguise. On a
+    #     static <nav> the bottom/left/right/zIndex below it are all inert and
+    #     the bar renders inline at the top of the scroll, which on a dashboard
+    #     whose first element is the Pass reads as a styling oddity rather than
+    #     as broken navigation.
+    #   env(safe-area-inset-bottom  -- without it the whole row of controls sits
+    #     under the iPhone home indicator, where a tap is a system gesture and
+    #     not a tap. check_ux (8) also looks for this, but it was satisfied on
+    #     ChatWidget while position:fixed was gone, so it is not a substitute.
+    #   --ff-botnav-h  -- the published height. Its absence is the quietest of
+    #     the three: everything still renders, and the only symptom is that the
+    #     chat bubble and the toast sit ON the nav, over the controls they are
+    #     covering, which is a thing you have to be on a phone to see.
+    "src/components/DashboardBottomBar.tsx": [
+        'position: "fixed"', "env(safe-area-inset-bottom", "--ff-botnav-h",
+    ],
     # 2026-11-09. The dead-end screens, and they belong here for the reason the
     # whole table exists: a render branch that returns nothing renders NOTHING.
     # React throws no error for a missing child, typecheck is happy, and the
@@ -396,6 +430,12 @@ INVARIANTS = {
 # the ChatWidget bug was exactly two identical declarations lost together.
 MIN_COUNTS = {
     ("src/components/ChatWidget.tsx", 'position: "fixed"'): 2,
+    # 2026-12-19: the bottom bar SETS its measured height and CLEARS it on
+    # unmount, and the two are a pair -- dropping the clear strands every
+    # consumer with a phantom bar's worth of bottom offset the moment the
+    # viewport crosses the breakpoint and the sidebar comes back, which is the
+    # one direction nobody tests because it needs a resize mid-session.
+    ("src/components/DashboardBottomBar.tsx", "--ff-botnav-h"): 2,
     # Two sibling signing functions, one gate each. Losing one leaves the other
     # passing a plain `in` test while half the signatures on the platform go
     # ungated -- the asymmetric-sibling shape, pre-empted rather than suffered.
