@@ -773,11 +773,90 @@ export default function Home() {
         .ff-panel-next:hover { transform: translateY(-1px); filter: brightness(1.04); }
         .ff-panel-next:active { transform: translateY(0) scale(0.994); }
         .ff-panel-next:focus-visible { outline: 2px solid var(--ff-accent-400); outline-offset: 3px; }
+        /* ONE button, two labels, picked by breakpoint — the joinLine pattern
+           applied to a word instead of a block. Above 900px it is "Next", the
+           shortcut from the demonstration sitting beside a bigger orange CTA;
+           below, it IS that CTA and says so. display:none (not opacity, not a
+           clip) keeps the unused label out of the a11y tree, so the button's
+           accessible name is one phrase at every width rather than both run
+           together. Do NOT replace this with a JS width check: the label would
+           be wrong for one paint on every load and wrong forever if the hook
+           ran before layout. */
+        .ff-next-narrow { display: none; }
+        /* The CTA note, mobile only — on a phone the Next button is the one
+           action in the hero, and this is the line that answers "what does
+           pressing it commit me to?". It is deliberately absent on desktop:
+           the three overlapping reassurances that used to close this hero were
+           removed for being anxious rather than confident, and bringing one
+           back where the orange CTA already has the stage would re-open that.
+           Base state is display:none so the mobile block above turns it ON —
+           the note can never be visible without the rules that make the button
+           it describes primary. */
+        .ff-panel-note { display: none; font-size: 0.78rem; line-height: 1.4;
+          color: var(--ff-ink-4); text-align: center; margin: 0; }
         /* Stacked, the panel is below the fold on most phones and a
            full-width card there adds height for no gain, so it is capped to
            the same measure the button uses and centred with it. */
         @media (max-width: 900px) {
           .ff-hero-panel { max-width: 30rem; margin: calc(var(--ff-mod) * 2) auto 0; }
+        }
+
+        /* ── On a phone, the describe box IS the action (2026-12-19) ───────
+           Stacked, this hero was seven blocks and TWO orange buttons in one
+           viewport: tagline, headline, three steps, the orange CTA, a
+           labelled textarea with its own orange Next, and the contractor
+           line. BOTH BUTTONS GO TO THE SAME SCREEN, so the second was never
+           a decision — only a second thing to read before acting. On desktop
+           the two sit side by side and the size difference says which is
+           primary; stacked, they read as two competing choices with no
+           answer to "which do I do first?".
+
+           So on a phone the panel takes over outright. The standalone .ff-cta
+           is hidden, and .ff-panel-next grows into the primary: full width,
+           the 56px floor .ff-cta uses, and the CTA's own words (the two
+           breakpoint-exclusive spans in the markup — ONE handler, one
+           destination, the label picked by CSS, exactly as joinLine does it).
+           The tagline goes with it: "A Canadian and Family-Owned business" is
+           a trust line, and the trust bar immediately below the hero already
+           carries that point for anyone who scrolls — the same argument that
+           retired the three-tick row, so nothing new is lost.
+
+           ⚠ THE LABEL IS HIDDEN VISUALLY AND NEVER WITH display:none. It is
+           the textarea's real <label>, and it exists so the examples cycling
+           through the placeholder every 38ms are not announced as the field's
+           NAME — a name that changes 26 times a second is a stream of
+           fragments to a screen reader. display:none takes it out of the a11y
+           tree and hands the name straight back to the placeholder, which is
+           the exact bug the label was added to prevent. Clip it, don't drop
+           it. (padding is zeroed too: .ff-panel-label carries none today, but
+           a clipped box with padding is still a 1px box with padding.)
+
+           The contractor line is untouched — .ff-alt-narrow already sits
+           below the panel here, which is where an aside for a different
+           audience belongs, and the owner asked for it to stay.
+
+           Nothing above 900px changes, and the hero's ground (the tiled mark
+           and the glow) is deliberately NOT touched: this pass is about how
+           many things ask to be read, not about the surface they sit on.
+           Declared AFTER the base rules so the equal-specificity ties resolve
+           in source order — the same convention the .ff-alt-narrow swap uses,
+           and the reason 900px is repeated rather than folded into the block
+           above: one media query per idea, so deleting one deletes one. */
+        @media (max-width: 900px) {
+          .ff-hero-left > .ff-sub,
+          .ff-hero-left > .ff-cta { display: none; }
+          .ff-panel-label {
+            position: absolute; width: 1px; height: 1px; padding: 0;
+            overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+          }
+          .ff-panel-next {
+            align-self: stretch; width: 100%;
+            min-height: 56px; padding: 0.9rem 1.2rem;
+            border-radius: 13px; font-size: 1rem;
+          }
+          .ff-next-wide { display: none; }
+          .ff-next-narrow { display: inline; }
+          .ff-panel-note { display: block; }
         }
 
         /* Desktop only. ⚠ THIS USED TO DROP THE PANEL and it no longer does.
@@ -1184,8 +1263,16 @@ export default function Home() {
                   : "/client-onboarding");
               }}
             >
-              Next
+              {/* Two labels, one button — CSS shows exactly one (see
+                  .ff-next-narrow above). On a phone this is the hero's only
+                  action and carries the words the orange CTA uses; on desktop
+                  it stays the subordinate "Next" beside that CTA. */}
+              <span className="ff-next-wide">Next</span>
+              <span className="ff-next-narrow">Get Free Estimates</span>
             </button>
+            {/* Phone only. Answers "what am I agreeing to?" directly under the
+                button that is now the hero's single action. */}
+            <p className="ff-panel-note">Free to post · No obligation</p>
           </div>
 
           {/* Phone only — a third grid child sitting under the describe panel.
