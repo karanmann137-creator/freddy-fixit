@@ -116,6 +116,34 @@ INVARIANTS = {
         # mutually exclusive by viewport, so a half-dropped pair reads as working
         # on whichever half you happen to be looking at.
         "<DashboardBottomBar",
+        # 2026-12-19: the predicate that decides WHOSE TURN IT IS, and the one
+        # row flag the owner personally caught being wrong. The band at the top
+        # of the Requests tab used to read `attnRows.length > 0`, which is the
+        # DISMISSAL-filtered list, so one press of x on "3 pros have sent you an
+        # estimate" dropped it through to its waiting branch and published
+        # "OUT TO PROS" over a screen full of estimates waiting to be picked.
+        #
+        # Both halves are invisible in the purest form of the usual way: delete
+        # `turn: true` from the bids row and nothing throws, the row still
+        # renders, the estimates are still there, every RPC still works, and the
+        # ONLY symptom is a headline telling a client the platform is waiting on
+        # somebody else while the platform is waiting on them. Delete
+        # `clientTurn` and typecheck DOES catch it (noUnusedLocals) -- it is
+        # needled anyway because the dangerous edit is not deleting it, it is
+        # someone "simplifying" the band back to a length test and leaving the
+        # const read by the two switcher chips, which compiles clean and
+        # resurrects the exact bug for the exact person who reported it.
+        #
+        # Needled as the CODE SHAPES, not as the bare name: `clientTurn` occurs
+        # nine times in this file and three of those are prose explaining it, so
+        # a needle on the name alone would be satisfied by the comments after
+        # every real reader had drifted back to a length test. A needle a
+        # comment can satisfy is not a needle. The chip form is MIN_COUNTS 2 --
+        # the rail copy and the search copy, byte-identical, and losing one is
+        # how a dot comes to read "turn" over a band that says WAITING ON.
+        "state: clientTurn ?",
+        '&& clientTurn) ? "turn" as const',
+        'key: "bids", turn: true',
         # 2026-11-29: the ONLY surface that can run a milestone job, needled on
         # all three dashboards because each role owns a different step of the one
         # flow -- contractor proposes, client approves the plan then funds and
@@ -461,6 +489,8 @@ MIN_COUNTS = {
     # The pros branch and the plans branch, which were written together and
     # would be deleted together by anyone "tidying" one of them.
     ("src/pages/ClientDashboard.tsx", "<DeadEnd"): 2,
+    # The rail copy and the search copy of the request switcher chip.
+    ("src/pages/ClientDashboard.tsx", '&& clientTurn) ? "turn" as const'): 2,
     ("src/pages/client/ClientHistoryTab.tsx", "{bookkeeping}"): 2,
 }
 

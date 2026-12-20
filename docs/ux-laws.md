@@ -332,6 +332,60 @@ because spelled as three numbers they drift and "a hairline that disagrees with 
 above it by 2px is the kind of flaw that reads as sloppiness without anyone being able to name
 it." `.ffu-ri-wrap` renders even with no icon for the same reason.
 
+## The state band's label grammar — three shapes, not five words (2026-12-19)
+
+`StateLine` rations the *colour*; this rations the *words*. The owner reported two faults in
+one sentence — *"the message at the top of the dashboard doesnt match with the actions that i
+need to do, it says out to pros when its me who needs to pick a pro"* and *"that box at the
+top doesnt need that much text"* — and they had the same root: the band was describing **what
+the platform had done** rather than **whose court the ball is in**.
+
+The client Requests band used five labels: `YOUR TURN`, `NOTHING OPEN`, `ALL DONE`,
+`BOOKED IN`, `WITH YOUR PRO`, `OUT TO PROS`. Three of those are the same state — waiting —
+spelled three ways, so the reader had to infer from each one's phrasing whether anything was
+expected of them. "Booked in" is genuinely ambiguous about that: it sounds like a result, and
+a result sounds like something you might need to act on.
+
+**The grammar now has three shapes, and a client learns all of it in one glance:**
+
+- `YOUR TURN` — something is blocked on them. **The only branch that paints orange.**
+- `WAITING ON <who>` — it is on somebody else, and we name who (`WAITING ON JAMES`,
+  `WAITING ON PROS`).
+- `ALL DONE` / `NOTHING OPEN` — settled; nobody is waiting on anybody.
+
+Two structural rules hold it together, and both exist because the first version of this band
+violated them:
+
+**Whose turn it is is a fact about the job, never a fact about the UI.** The band read
+`attnRows.length > 0` — the *dismissal-filtered* list — and `bids` was in `PERMANENT_ATTN`, so
+one press of × on "3 pros have sent you an estimate" permanently removed the row and dropped
+the band to its last branch: `OUT TO PROS`, printed over a screen full of estimates waiting to
+be picked. Nothing threw, the estimates were right there, and the only wrong thing on the page
+was the sentence a person reads first. The flag is now on the row (`turn?: boolean`), one
+derived predicate (`clientTurn`) answers the question, and the band and both copies of the
+request-switcher chip all read that one answer. `tools/check_mounts.py` needles the code shapes
+rather than the name, because three of nine occurrences of `clientTurn` in that file are prose
+and **a needle a comment can satisfy is not a needle.**
+
+**A turn row is not dismissible.** The filter checks `a.turn` *before* it checks the key, which
+means dismissals already written to storage stop biting the moment it ships — no migration,
+nothing to clear. The × is hidden on those rows in both the band and the card, so the rule
+leaves no dead control behind. And turn rows partition to the front of the list, so the row the
+band hoists and the state the band names are always about the same thing. Enforcing it in the
+filter rather than by keeping a key out of `PERMANENT_ATTN` matters: remembering to keep the key
+out is exactly the remembering that failed.
+
+The text cut follows from the same move. The band is now **label + one line**, so anything
+load-bearing had to move *into* the hero — the balance figure and the suggested visit time were
+both living in a second sentence that no longer renders. One exception survives: a failed
+payment release keeps a `detail` line, because that explanation cannot compress to a headline
+and the attention card below renders `.slice(1)`, so when it is row 0 there is nowhere else for
+it to appear at all.
+
+**The contractor dashboard has not been converted yet** and still uses its own label set. When
+it is, it gets the same three shapes with the roles swapped (`WAITING ON THE CLIENT`), or the
+two dashboards teach two vocabularies for one fact.
+
 ## Law of Proximity — the law this document originally MISSED
 
 The first version of this page scored fourteen laws and had no Proximity row. That is the

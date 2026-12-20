@@ -215,27 +215,29 @@ const REQ_SWITCH_ANCHOR = "ffc-requests";
  * Attention rows whose × means "never again". Everything else clears for the
  * SESSION only and comes back on the next load while its state is still true.
  *
- * The test is deliberately NOT "does this row mention money". It is: can this
- * key ever come back carrying NEW information? If it can, a permanent mute
- * hides that information with nothing on screen to say so.
+ * ⚠️ THIS SET IS NOW THE SECOND QUESTION, NOT THE FIRST (2026-12-19). A row
+ * carrying `turn: true` is not dismissible AT ALL — the filter in `attnRows`
+ * checks the flag before it checks any key — so this set only ever governs the
+ * FYI rows. `bids` left it, and that one membership is the whole of the bug the
+ * owner reported: "it says out to pros when its me who needs to pick a pro."
+ * One press of × on "3 pros have sent you an estimate", permanently, and the
+ * state band fell through to its waiting branch over a screen full of estimates.
  *
- *  - `photo` and `bids` are pointers to something already on the page, scoped
- *    to one request, so muting them loses nothing. They are the whole list.
- *  - `contract` / `release` / `balance` / `price` / `hike` / `confirm` name
- *    money that is owed or stuck. The balance row in particular is often the
- *    only place a client is told the job is under-funded, which is what leaves
- *    the contractor waiting indefinitely.
- *  - `sched` and `walkthrough` re-fire on the SAME job when a pro counters a
- *    proposal, so a permanent mute would swallow the counter.
- *  - `chattime` exists precisely so a time suggested in chat can never be lost
- *    — dismissing the modal already leaves this row standing on purpose.
+ * The test, for what remains: can this key come back carrying NEW information?
+ * If it can, a permanent mute hides that information with nothing on screen to
+ * say so.
+ *
+ *  - `photo` is a pointer to something already on the page, scoped to one
+ *    request, so muting it loses nothing. It is now the whole list.
  *  - `msg-*` regenerates from live unread state, so muting one job's row would
  *    silently hide every future message on it.
+ *  - `repost` and `refcode` are offers, not obligations, and both clear
+ *    themselves once taken — a permanent mute would outlive the thing it mutes.
  *
  * When in doubt leave a key OUT of this set. The cost is a banner the client
  * has to wave away twice; the cost of the other mistake is a hidden bill.
  */
-const PERMANENT_ATTN = new Set(["photo", "bids"]);
+const PERMANENT_ATTN = new Set(["photo"]);
 
 export default function ClientDashboard() {
   const [, setLocation] = useLocation();
@@ -2244,14 +2246,55 @@ export default function ClientDashboard() {
       key: string; text: string; hero: string; cta: string;
       icon: IconName; tone: RowTone;
       onClick?: () => void; ownsScroll?: boolean;
+      /**
+       * ⚠️ `turn` IS WHOSE COURT THE BALL IS IN, AND IT IS A FACT ABOUT THE JOB
+       * (2026-12-19). Owner: "it says out to pros when its me who needs to pick
+       * a pro."
+       *
+       * The state band used to read `attnRows.length > 0` — the DISMISSED list
+       * — so pressing × on "3 pros have sent you an estimate" (which was in
+       * PERMANENT_ATTN, so the × was forever) dropped the band through to its
+       * last branch and published OUT TO PROS over a screen full of estimates
+       * waiting to be picked. The client was told the platform was waiting on
+       * somebody else while the platform was waiting on them. Nothing threw;
+       * the estimates were right there; only the headline was wrong, and the
+       * headline is the thing a person reads first.
+       *
+       * So: `turn` marks the rows that BLOCK — money owed, a signature, a
+       * price to approve, a pro to pick. Rows that are offers or FYIs (add a
+       * photo, a message arrived, your pro went quiet, a referral code
+       * bounced) carry no flag and must never colour the band orange, or
+       * "YOUR TURN" stops meaning anything.
+       *
+       * Two consequences, both deliberate and both load-bearing:
+       *   — a turn row is NOT DISMISSIBLE. See the filter at the bottom of
+       *     this block. You cannot wave away "the balance is due".
+       *   — turn rows sort to the front, so the row the band hoists and the
+       *     state the band names are always about the same thing.
+       */
+      turn?: boolean;
+      /**
+       * The one thing the hero cannot say in a line. Only the failed-release
+       * family sets it: those sentences are written for a client staring at a
+       * payment that didn't go through, they carry the amount and the "nothing
+       * is lost" reassurance, and a real client's report of the first live job
+       * was that nothing on the page told them any of it. Every other row's
+       * hero is self-sufficient on purpose — that is what let the band drop its
+       * second sentence everywhere else.
+       */
+      detail?: string;
     }[] = [];
     // No signed agreement means the client physically can't pay, which means
     // the pro is never dispatched — so this is pushed BEFORE the rest, since
     // only the first three rows are shown.
     if (activeJob && contractBlocked && !contractCheckError && jobIsLive(activeJob)
         && activeJob.payment_status !== "held" && activeJob.payment_status !== "released") {
+      // Only the `sent` variant is the client's turn. The other one is literally
+      // titled "Waiting on your pro" — flagging it would paint the band orange
+      // for a thing the client cannot do anything about, which is the alarm
+      // with no off switch.
       attn.push(contractStatus === "sent"
-        ? { key: "contract", icon: "file", tone: "accent", hero: "Your service agreement is ready to sign.", text: "Your pro sent the service agreement — sign it so you can pay and lock in your visit.", cta: "Review & sign", onClick: focusContract, ownsScroll: true }
+        ? { key: "contract", turn: true, icon: "file", tone: "accent", hero: "Your service agreement is ready to sign.", text: "Your pro sent the service agreement — sign it so you can pay and lock in your visit.", cta: "Review & sign", onClick: focusContract, ownsScroll: true }
         : { key: "contract", icon: "file", tone: "accent", hero: "Waiting on your pro's service agreement.", text: "Waiting on your pro to send the service agreement. You'll be able to pay and book once it's signed by both of you.", cta: "See job", onClick: focusContract, ownsScroll: true });
     }
     // The other hard pay-gate, and it sits beside the agreement for the
@@ -2269,32 +2312,41 @@ export default function ClientDashboard() {
         && ["scheduled", "in_progress", "pending_confirmation"].includes(activeJob.status)
         && !["held", "released"].includes(activeJob.payment_status ?? "unpaid")
         && addressMissing(activeJob)) {
-      attn.push({ key: "address", icon: "map-pin", tone: "accent", hero: "We need your full service address.", text: "Confirm your full service address — it's the last step before your deposit, and your pro can't find you without it.", cta: "Confirm address", onClick: focusAddress, ownsScroll: true });
+      attn.push({ key: "address", turn: true, icon: "map-pin", tone: "accent", hero: "We need your full service address.", text: "Confirm your full service address — it's the last step before your deposit, and your pro can't find you without it.", cta: "Confirm address", onClick: focusAddress, ownsScroll: true });
     }
     // A release that didn't complete outranks everything: it is the only
     // state in which money has been taken and not yet reached anybody. It
     // sits here rather than in the job card because confirming flips the
     // job to 'completed', which unmounts the surface the toast came from.
     if (releaseNote) {
+      // `detail` as well as `text`: this is the one row whose explanation
+      // cannot be compressed into the hero, and when it is row 0 the card below
+      // never renders it (the card maps `.slice(1)`), so without `detail` the
+      // long sentence would have nowhere to appear at all.
       attn.push(releaseNote.kind === "balance"
-        ? { key: "release", icon: "dollar", tone: "accent", hero: "A payment didn't go through.", text: releaseNote.text, cta: "Pay now", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true }
-        : { key: "release", icon: "dollar", tone: "accent", hero: "A payment didn't go through.", text: releaseNote.text, cta: "See job", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
+        ? { key: "release", turn: true, icon: "dollar", tone: "accent", hero: "A payment didn't go through.", text: releaseNote.text, detail: releaseNote.text, cta: "Pay now", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true }
+        : { key: "release", turn: true, icon: "dollar", tone: "accent", hero: "A payment didn't go through.", text: releaseNote.text, detail: releaseNote.text, cta: "See job", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
     }
     // Work is finished and only the deposit is held: the balance is now the
     // thing standing between the pro and their money, so it outranks
     // everything except the agreement.
     if (activeJob?.status === "pending_confirmation" && !activeJob?.is_milestone
         && activeJob?.payment_status === "held" && !jobFullyFunded(activeJob)) {
-      attn.push({ key: "balance", icon: "dollar", tone: "accent", hero: "Your pro finished — the balance is due.", text: "Your pro finished the job — pay the remaining $" + jobBalance(activeJob).toFixed(2) + " so you can confirm and release their payment.", cta: "Pay balance", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
+      // ⚠️ THE FIGURE MOVED INTO `hero` (2026-12-19). The band now renders the
+      // hero and nothing else, so a balance-due headline with the amount only
+      // in `text` would have published "the balance is due" with no number
+      // anywhere on the screen's loudest 100px. Money goes in the line that is
+      // always rendered.
+      attn.push({ key: "balance", turn: true, icon: "dollar", tone: "accent", hero: "Your pro finished — $" + jobBalance(activeJob).toFixed(2) + " balance due.", text: "Pay the remaining $" + jobBalance(activeJob).toFixed(2) + " so you can confirm and release their payment.", cta: "Pay balance", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
     }
-    if (activeJob?.price_change_pending) attn.push({ key: "price", icon: "dollar", tone: "accent", hero: "Your pro proposed a new price.", text: "Your pro proposed a new price — review and approve or decline.", cta: "Review price", onClick: () => focusAnchor("ffc-price"), ownsScroll: true });
-    if (activeJob?.status === "assigned" && activeJob?.price_hike_from != null && Number(activeJob.amount ?? 0) > Number(activeJob.price_hike_from) + 0.005) attn.push({ key: "hike", icon: "alert-triangle", tone: "warn", hero: "Your pro raised the price after you picked them.", text: "Your pro raised the price after you picked them — approve it or re-open to other pros.", cta: "Review price", onClick: () => focusAnchor("ffc-hike"), ownsScroll: true });
+    if (activeJob?.price_change_pending) attn.push({ key: "price", turn: true, icon: "dollar", tone: "accent", hero: "Your pro proposed a new price.", text: "Your pro proposed a new price — review and approve or decline.", cta: "Review price", onClick: () => focusAnchor("ffc-price"), ownsScroll: true });
+    if (activeJob?.status === "assigned" && activeJob?.price_hike_from != null && Number(activeJob.amount ?? 0) > Number(activeJob.price_hike_from) + 0.005) attn.push({ key: "hike", turn: true, icon: "alert-triangle", tone: "warn", hero: "Your pro raised the price after you picked them.", text: "Your pro raised the price after you picked them — approve it or re-open to other pros.", cta: "Review price", onClick: () => focusAnchor("ffc-hike"), ownsScroll: true });
     // Only chase the confirmation once the job is paid in full — on a part-paid
     // job the confirm button is disabled (confirm_job_completion raises), and
     // the "balance" row above is already asking for the right thing.
-    else if (activeJob?.status === "pending_confirmation" && !activeJob?.is_milestone && jobFullyFunded(activeJob)) attn.push({ key: "confirm", icon: "check-circle", tone: "accent", hero: "Your pro says the job is done.", text: "Your pro marked the job complete — confirm the work to release payment.", cta: "Confirm now", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
-    if (activeJob?.status === "assigned" && activeJob?.schedule_proposed_at && !activeJob?.client_approved_at && !(activeJob?.client_rescheduled_at && !activeJob?.reschedule_accepted_at)) attn.push({ key: "sched", icon: "calendar", tone: "accent", hero: "Your pro proposed a time and price.", text: "Your pro proposed a time and price — approve it to book the visit.", cta: "Review proposal", onClick: () => focusAnchor("ffc-sched"), ownsScroll: true });
-    if (activeJob?.status === "assigned" && activeJob?.walkthrough_proposed_at && !activeJob?.walkthrough_approved_at) attn.push({ key: "walkthrough", icon: "calendar", tone: "accent", hero: "Your pro wants a free walkthrough first.", text: "Your pro wants to do a free walkthrough before pricing — confirm the visit time.", cta: "Review time", onClick: () => focusAnchor("ffc-walkthrough"), ownsScroll: true });
+    else if (activeJob?.status === "pending_confirmation" && !activeJob?.is_milestone && jobFullyFunded(activeJob)) attn.push({ key: "confirm", turn: true, icon: "check-circle", tone: "accent", hero: "Your pro says the job is done.", text: "Your pro marked the job complete — confirm the work to release payment.", cta: "Confirm now", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
+    if (activeJob?.status === "assigned" && activeJob?.schedule_proposed_at && !activeJob?.client_approved_at && !(activeJob?.client_rescheduled_at && !activeJob?.reschedule_accepted_at)) attn.push({ key: "sched", turn: true, icon: "calendar", tone: "accent", hero: "Your pro proposed a time and price.", text: "Your pro proposed a time and price — approve it to book the visit.", cta: "Review proposal", onClick: () => focusAnchor("ffc-sched"), ownsScroll: true });
+    if (activeJob?.status === "assigned" && activeJob?.walkthrough_proposed_at && !activeJob?.walkthrough_approved_at) attn.push({ key: "walkthrough", turn: true, icon: "calendar", tone: "accent", hero: "Your pro wants a free walkthrough first.", text: "Your pro wants to do a free walkthrough before pricing — confirm the visit time.", cta: "Review time", onClick: () => focusAnchor("ffc-walkthrough"), ownsScroll: true });
     // The match went quiet. canRepost is the SERVER's answer (job_repost_block),
     // so this row can never offer something the button would be refused for —
     // and it sits above the conversational rows because a week of silence is the
@@ -2308,7 +2360,13 @@ export default function ClientDashboard() {
     // already know, which is that looking costs nothing — and that sentence
     // used to live a second time on the estimates block below, which has now
     // dropped it. The count stays in `hero` only.
-    if (!activeJob && clientBids.length > 0) attn.push({ key: "bids", icon: "user-check", tone: "accent", hero: clientBids.length + " pro" + (clientBids.length === 1 ? " has" : "s have") + " sent you an estimate.", text: "Nothing is charged until you approve a price and sign the agreement.", cta: "See bids", onClick: () => focusAnchor("ffc-bids"), ownsScroll: true });
+    //
+    // ⚠️ AND IT IS THE CLIENT'S TURN, WHICH IS THE WHOLE BUG OF 2026-12-19.
+    // Picking a pro is the single most consequential thing a client does here
+    // and nothing moves until they do it, so this row is `turn` and is NOT
+    // dismissible. It used to be in PERMANENT_ATTN — one press of × and the
+    // platform told the owner it was waiting on the pros forever.
+    if (!activeJob && clientBids.length > 0) attn.push({ key: "bids", turn: true, icon: "user-check", tone: "accent", hero: clientBids.length + " pro" + (clientBids.length === 1 ? " has" : "s have") + " sent you an estimate.", text: "Nothing is charged until you approve a price and sign the agreement.", cta: "See bids", onClick: () => focusAnchor("ffc-bids"), ownsScroll: true });
     // A live request with no photo. This is the only row here that isn't
     // about something already owed — it's about the quality of the
     // estimates still to come, which is why it sits below every money row
@@ -2339,11 +2397,14 @@ export default function ClientDashboard() {
       onClick: () => setActiveTab("settings"),
     });
     // ── Conversational rows last (see the ordering note above) ──────────
+    // A time to accept or change IS the client's turn — and the hero now names
+    // the time, because the band renders the hero and nothing else.
     if (chatTimeJob) attn.push({
       key: "chattime",
+      turn: true,
       icon: "clock",
       tone: "neutral",
-      hero: (contractor?.first_name || "Your pro") + " suggested a time in the chat.",
+      hero: (contractor?.first_name || "Your pro") + " suggested " + formatWhen(chatTimeJob.chat_time_at) + ".",
       text: (contractor?.first_name || "Your pro") + " suggested " + formatWhen(chatTimeJob.chat_time_at) + " in the chat.",
       cta: "Accept or change",
       // Un-dismiss so "Decide later" can never lose a suggested time.
@@ -2374,11 +2435,31 @@ export default function ClientDashboard() {
     // photo" on one request says nothing about the next one. `msg-<job>`
     // rows already carry their own job id; scoping them again is harmless
     // and keeps one rule instead of two.
-    return attn.filter(a => {
+    // ⚠️ A TURN ROW SURVIVES EVERY DISMISSAL, INCLUDING ONES ALREADY STORED
+    // (2026-12-19). `a.turn` is checked before the key is, so a `bids`
+    // dismissal written while that key was still in PERMANENT_ATTN — the owner
+    // has at least one — stops biting the moment this ships, with no migration
+    // and nothing to clear. The × is hidden for these rows too (see the band
+    // and the card), so there is no dead control left behind: the rule is
+    // "you cannot wave away the thing the platform is waiting on you for", and
+    // it is enforced here rather than by remembering to keep a key out of a
+    // set, which is exactly the remembering that failed.
+    const live = attn.filter(a => {
+      if (a.turn) return true;
       const k = attnRowKey(a.key);
       return !dismissed.has(k) && !hiddenNow.has(k);
     });
+    // Turn rows to the front, order preserved within each group. The band
+    // hoists row 0 and names the state; if a "your pro went quiet" FYI could
+    // sit above "pick your pro", the headline and the button beneath it would
+    // be about different things. A stable partition, not a sort comparator —
+    // the push order inside each group is itself a priority (money first).
+    return [...live.filter(a => a.turn), ...live.filter(a => !a.turn)];
   })();
+  // The one answer to "is the ball in the client's court", read by the band and
+  // by both copies of the request switcher. Derived from the SAME list the rows
+  // come from, so a chip can never read "turn" over a card with nothing on it.
+  const clientTurn = attnRows.some(a => a.turn);
 
   // ── The pass ───────────────────────────────────────────────────────────────
   //
@@ -2397,6 +2478,26 @@ export default function ClientDashboard() {
   // `hero` is a SENTENCE, `label` is a four-word all-caps state. Don't swap
   // them: the label is Bebas (a label is exactly Bebas's job) and the hero is
   // DM Sans (Bebas is unreadable as a sentence — see Hero.tsx).
+  //
+  // ⚠️ THE LABEL ANSWERS ONE QUESTION AND THE BAND IS TWO LINES (2026-12-19).
+  // Owner: "that box at the top doesnt need that much text it can just be
+  // 'Your Turn' or 'Waiting on the Pros'."
+  //
+  // So every label is now one of three shapes and the client learns the whole
+  // vocabulary in a glance:
+  //      YOUR TURN            — something is on them. The only orange.
+  //      WAITING ON <who>     — it is on somebody else, and we name who.
+  //      ALL DONE / NOTHING OPEN — settled; nobody is waiting on anybody.
+  // The old set said BOOKED IN, WITH YOUR PRO and OUT TO PROS for three
+  // different flavours of "waiting", which made the reader work out whose
+  // court the ball was in from the phrasing of each one.
+  //
+  // And `sub` is gone from every branch below. The band is now label + ONE
+  // line, which is why several of the attention rows' heroes were rewritten in
+  // the same edit to carry their own figure or time — the hero is the only
+  // sentence that renders, so anything load-bearing has to be in it. `sub`
+  // survives for exactly one case: a failed release, whose explanation cannot
+  // be a line and which has nowhere else to appear when it is row 0.
   //
   // Nothing below reads a money column to decide whether the client owes
   // anything. That question is answered by the attention rows, which use the
@@ -2420,19 +2521,29 @@ export default function ClientDashboard() {
     //    arrangement also left the pass stating a problem with the button to
     //    fix it somewhere further down the page.
     //
-    //    `sub` takes the row's `text`, NOT a count of the others, because on a
-    //    money row the DOLLAR FIGURE lives in `text` and not in `hero` (see the
-    //    balance row in attnRows). Dropping `text` here would have published a
-    //    balance-due headline with no amount anywhere on the band.
+    //    ⚠️ THE LABEL IS `clientTurn`, NOT `attnRows.length > 0` (2026-12-19).
+    //    A row existing says there is something worth hoisting; it does NOT say
+    //    whose court the ball is in. "Waiting on your pro's service agreement"
+    //    and "your pro went quiet" are both rows, and neither is the client's
+    //    turn. Branch 1 used to hardcode YOUR TURN for all of them, which is the
+    //    other half of the 2026-12-19 report — the band was wrong in both
+    //    directions at once, saying OUT TO PROS over a pile of estimates and
+    //    YOUR TURN over a thing only the pro could act on.
+    //
+    //    `sub` takes the row's `detail`, which only the failed-release family
+    //    sets. Every other row's `hero` is self-sufficient by construction (the
+    //    balance figure and the suggested time were moved INTO their heroes in
+    //    this same edit), so the band is label + one line everywhere except the
+    //    one case whose explanation genuinely cannot compress.
     if (attnRows.length > 0) {
       const meta: { label: string; value: string; accent?: boolean }[] = [];
       if (contractor) meta.push({ label: "YOUR PRO", value: proName });
       if (activeJob?.amount) meta.push({ label: "JOB TOTAL", value: money(activeJob.amount), accent: true });
       return {
-        state: "turn" as State,
-        label: "YOUR TURN",
+        state: clientTurn ? ("turn" as State) : ("wait" as State),
+        label: clientTurn ? "YOUR TURN" : (contractor ? "WAITING ON " + proName.toUpperCase() : "WAITING ON PROS"),
         hero: attnRows[0].hero,
-        sub: attnRows[0].text,
+        sub: attnRows[0].detail,
         meta,
       };
     }
@@ -2440,12 +2551,16 @@ export default function ClientDashboard() {
     // 2. No request at all. This is a brand-new client, so the pass carries the
     //    only instruction on the screen and no meta strip — three empty
     //    label/value pairs reads as broken, not as calm.
+    //
+    //    The instruction FOLDED INTO the hero rather than being deleted with the
+    //    other `sub` lines: this is the one branch where the band is the only
+    //    thing on the page that says what to do next, so losing it would leave a
+    //    new client with an empty screen and a full stop.
     if (!activeReq) {
       return {
         state: "ok" as State,
         label: "NOTHING OPEN",
-        hero: "Nothing on the go right now.",
-        sub: "Post a request and pros in your area will send you estimates.",
+        hero: "Post a request and pros in your area will send you estimates.",
         meta: [],
       };
     }
@@ -2461,8 +2576,7 @@ export default function ClientDashboard() {
       return {
         state: "ok" as State,
         label: "ALL DONE",
-        hero: "This one's wrapped up.",
-        sub: "Nothing outstanding. Post another request whenever you need one.",
+        hero: "This one's wrapped up — nothing outstanding.",
         meta,
       };
     }
@@ -2475,11 +2589,14 @@ export default function ClientDashboard() {
       if (contractor) meta.push({ label: "YOUR PRO", value: proName });
       meta.push({ label: "ARRIVING", value: formatWhen(activeJob.scheduled_at) });
       if (activeJob.amount) meta.push({ label: "AGREED", value: money(activeJob.amount) });
+      // BOOKED IN was a fourth word for "waiting", and the client had to work
+      // out from the phrasing that it meant nothing was on them. The hero
+      // already names the pro and the time, and the meta strip repeats the time
+      // under ARRIVING, so the label's only remaining job is whose court.
       return {
         state: "wait" as State,
-        label: "BOOKED IN",
+        label: "WAITING ON " + proName.toUpperCase(),
         hero: proName + " is coming " + formatWhen(activeJob.scheduled_at) + ".",
-        sub: "Nothing needed from you until the work is done.",
         meta,
       };
     }
@@ -2491,9 +2608,8 @@ export default function ClientDashboard() {
       if (activeJob.amount) meta.push({ label: "QUOTED", value: money(activeJob.amount) });
       return {
         state: "wait" as State,
-        label: "WITH YOUR PRO",
-        hero: proName + " is sorting out the details.",
-        sub: "We'll let you know the moment there's something for you to do.",
+        label: "WAITING ON " + proName.toUpperCase(),
+        hero: proName + " is sorting out the details — we'll tell you when there's something for you to do.",
         meta,
       };
     }
@@ -2504,11 +2620,15 @@ export default function ClientDashboard() {
       { label: "POSTED", value: activeReq.service_needed ?? "Request" },
     ];
     if (clientBids.length > 0) meta.push({ label: "ESTIMATES", value: String(clientBids.length) });
+    // OUT TO PROS is the exact label the owner quoted back on 2026-12-19, and the
+    // complaint was that it appeared when it was HIS turn — fixed by branch 1
+    // reading `clientTurn`. It goes anyway, because "out to pros" describes what
+    // the platform did rather than who is holding things up; WAITING ON PROS is
+    // the same fact in the vocabulary the other five branches now share.
     return {
       state: "wait" as State,
-      label: "OUT TO PROS",
-      hero: "Your request is out to local pros.",
-      sub: "Estimates usually land within a day. We'll email you when the first one arrives.",
+      label: "WAITING ON PROS",
+      hero: "Your request is out to local pros — estimates usually land within a day.",
       meta,
     };
   })();
@@ -2657,13 +2777,19 @@ export default function ClientDashboard() {
               for the active request alone, and client_requests carries no
               bid-count column, so there is nothing to read for the others. A
               false "turn" dot would teach the client to ignore the dot, which
-              costs more than the missing one. */}
+              costs more than the missing one.
+
+              ⚠️ AND IT READS `clientTurn`, NOT `attnRows.length` (2026-12-19).
+              A row existing is not the client's turn — "waiting on your pro's
+              agreement" is a row. Both copies of this chip and the band share
+              the one predicate, so a dot can never read "turn" over a band that
+              says WAITING ON. */}
           <JobSwitcher
             alwaysShow
             jobs={openReqs.map(r => ({
               id: r.id,
               label: r.service_needed ?? "Request",
-              state: (r.id === activeReq?.id && attnRows.length > 0) ? "turn" as const : "wait" as const,
+              state: (r.id === activeReq?.id && clientTurn) ? "turn" as const : "wait" as const,
             }))}
             activeId={activeReq?.id}
             onSelect={selectRequest}
@@ -2685,9 +2811,14 @@ export default function ClientDashboard() {
 
               `runAttn` is shared with the card — do not inline the handler.
 
-              The dismiss stays: row 0 is the one a client is most likely to
-              want gone, and if the only X lived in the card then hoisting the
-              row here would have made it permanent by accident.
+              The dismiss stays for an FYI row: row 0 is the one a client is
+              most likely to want gone, and if the only X lived in the card then
+              hoisting the row here would have made it permanent by accident.
+
+              ⚠️ IT IS GONE FOR A `turn` ROW (2026-12-19), because `attnRows`
+              now ignores a turn row's dismissal outright — rendering the X
+              would be a control that visibly does nothing, which is worse than
+              no control. You cannot wave away "the balance is due".
 
               Yes, the "turn" StateLine above is also orange. They are a label
               and a control, separated by the hero and the sentence, and the
@@ -2697,11 +2828,13 @@ export default function ClientDashboard() {
           {attnRows.length > 0 && (
             <div style={{ display:"flex", alignItems:"center", gap:"var(--ff-s2)", flexWrap:"wrap" as const, marginTop:"var(--ff-s4)" }}>
               <Button variant="primary" onClick={() => runAttn(attnRows[0])}>{attnRows[0].cta}</Button>
-              <DismissX
-                onClick={() => hide(attnRowKey(attnRows[0].key), PERMANENT_ATTN.has(attnRows[0].key))}
-                label={PERMANENT_ATTN.has(attnRows[0].key) ? "Don't show this again" : "Hide for now"}
-                title={PERMANENT_ATTN.has(attnRows[0].key) ? "Don't show this again" : "Hide for now"}
-              />
+              {!attnRows[0].turn && (
+                <DismissX
+                  onClick={() => hide(attnRowKey(attnRows[0].key), PERMANENT_ATTN.has(attnRows[0].key))}
+                  label={PERMANENT_ATTN.has(attnRows[0].key) ? "Don't show this again" : "Hide for now"}
+                  title={PERMANENT_ATTN.has(attnRows[0].key) ? "Don't show this again" : "Hide for now"}
+                />
+              )}
               {attnRows.length > 1 && (
                 <span style={{ fontFamily:"'DM Sans',sans-serif", fontSize:".82rem", color:"rgba(var(--ff-muted), .75)" }}>
                   {(attnRows.length - 1) + " more below"}
@@ -2852,11 +2985,16 @@ export default function ClientDashboard() {
                     <Button variant="primary" onClick={() => runAttn(a)}>
                       {a.cta}
                     </Button>
-                    <DismissX
-                      onClick={() => hide(attnRowKey(a.key), forever)}
-                      label={forever ? "Don't show this again" : "Hide for now"}
-                      title={forever ? "Don't show this again" : "Hide until next time you open the dashboard"}
-                    />
+                    {/* No X on a `turn` row — attnRows ignores their dismissal,
+                        so the control would do visibly nothing. Same rule as the
+                        band above; keep the two in step. */}
+                    {!a.turn && (
+                      <DismissX
+                        onClick={() => hide(attnRowKey(a.key), forever)}
+                        label={forever ? "Don't show this again" : "Hide for now"}
+                        title={forever ? "Don't show this again" : "Hide until next time you open the dashboard"}
+                      />
+                    )}
                   </>
                 }
               />
@@ -3011,7 +3149,10 @@ export default function ClientDashboard() {
                       jobs={hits.map(r => ({
                         id: r.id,
                         label: r.service_needed ?? "Request",
-                        state: (r.id === activeReq?.id && attnRows.length > 0) ? "turn" as const : "wait" as const,
+                        // Same `clientTurn` predicate as the rail copy above and
+                        // the band. Two copies of this chip exist; both read the
+                        // one answer, never a fresh inline test.
+                        state: (r.id === activeReq?.id && clientTurn) ? "turn" as const : "wait" as const,
                       }))}
                       activeId={activeReq?.id}
                       onSelect={selectRequest}
