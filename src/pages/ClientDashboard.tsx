@@ -2546,6 +2546,20 @@ export default function ClientDashboard() {
           "too much space between seeing the jobs they posted and the top".
           The column's padding is the whole gap now; don't re-add a margin
           here, add it there if it is ever genuinely too tight. */}
+      {/* ⚠️ NOT ON THE MESSAGES TAB (2026-12-19). The pass is the header of the
+          REQUESTS tab — a state line, a hero sentence about the active request,
+          the job switcher and the "+ NEW" chip. Published above an inbox it is
+          three screens of something else before the first conversation, and the
+          owner's ask for this tab was that it "feels native". A native inbox is
+          the list and nothing else.
+
+          This hides CHROME on one tab, which is not the thing the hide-until-
+          needed rule forbids: it forbids hiding a TAB, or a control, when a read
+          failed. Nothing here is unreachable — Requests is one tap away in the
+          bottom bar and still carries every one of these controls. The JSX stays
+          mounted in the tree either way, so the `check_mounts.py` needles on
+          <Pass> and <JobSwitcher> still match. */}
+      {activeTab !== "messages" && (
       <div style={{ maxWidth:"45.5rem", margin:"0 auto", padding:"0 clamp(1rem, 4vw, 1.5rem)", boxSizing:"border-box" as const }}>
       <div id={REQ_SWITCH_ANCHOR} style={{ borderRadius:"var(--ff-r4)", overflow:"hidden", boxShadow:"var(--ff-lift-3)", scrollMarginTop:"5.5rem" }}>
         <Pass>
@@ -2641,6 +2655,7 @@ export default function ClientDashboard() {
         </Pass>
       </div>
       </div>
+      )}
 
       <DashContent className={tabAnim}>
         {(() => {
@@ -2748,7 +2763,17 @@ export default function ClientDashboard() {
             down from 3 to 2 at the same time so the client still sees three
             things in total — the pass's one plus two here — rather than four.
             If you ever un-hoist the pass's button, both numbers change back
-            together or the count silently shifts. */}
+            together or the count silently shifts.
+
+            ⚠️ AND NOT ON THE MESSAGES TAB, for the same reason the pass isn't:
+            the top of a native inbox is the first conversation. One of these
+            rows is literally "you have unread messages", which above the list of
+            them is a sentence arguing with itself. Nothing is lost — the rows
+            are a view of job state, the Requests tab is one tap away in the
+            bottom bar, and the unread count still rides the Messages tab itself.
+            The <AttentionCard> element stays in the tree, so its needle in
+            tools/check_mounts.py still matches. */}
+        {activeTab !== "messages" && (
         <AttentionCard max={2}>
           {attnRows.slice(1).map(a => {
             const forever = PERMANENT_ATTN.has(a.key);
@@ -2775,6 +2800,7 @@ export default function ClientDashboard() {
             );
           })}
         </AttentionCard>
+        )}
 
         {activeTab === "messages" && (
           <MessagesInbox
@@ -3123,6 +3149,46 @@ export default function ClientDashboard() {
                         </Pill>
                       </div>
                       <div style={{ display:"flex", alignItems:"center", gap:".75rem", flexShrink:0 }}>
+                        {/* ── THE MESSAGE ENTRY FOR THIS REQUEST (2026-12-19) ──
+                            Owner: "remove messages button and keep it along side
+                            each request."
+
+                            It used to exist ONLY at the bottom of the Your
+                            Contractor card, which on a phone sits below the
+                            timeline, the contract panel, the payment block and
+                            the photo grid — so reaching your own pro meant
+                            scrolling past every financial control on the screen.
+                            That copy is GONE; this is the one copy, and it sits
+                            in the request header because the header is the one
+                            part of the card that is on screen when the card is.
+
+                            It reads `unreadFor` / `markConvRead` / `chatReadOnly`
+                            — the same three the old button read — so moving it
+                            changed the position and nothing else. `viewer:
+                            "client"` stays explicit: the contractor-only payout
+                            lock must never leak to this side, because a client is
+                            never punished for their pro's Stripe setup.
+
+                            Bid stage has no entry here ON PURPOSE. A client holds
+                            one thread PER BIDDER, so there is no single "the
+                            conversation" to open until somebody is hired — those
+                            live on the bid cards, one per pro, next to the number
+                            they are about. */}
+                        {activeJob && contractor && (
+                          <button
+                            onClick={() => { setChatJob(activeJob); if (unreadFor(activeJob.id) > 0) void markConvRead(activeJob.id); }}
+                            aria-label={chatReadOnly(activeJob, CHAT_AS_CLIENT) ? "View chat" : "Message " + (contractor.first_name ?? "your pro")}
+                            style={{ ...s.btn, position:"relative" as const, padding:".4rem .7rem", fontSize:".78rem", color:"var(--ff-text)", borderColor:"rgba(var(--ff-accent-rgb), .35)", background:"rgba(var(--ff-accent-rgb), .12)", display:"inline-flex", alignItems:"center", gap:"var(--ff-s1)", whiteSpace:"nowrap" as const }}
+                          >
+                            <Ic name="message-square" size={13} />
+                            {chatReadOnly(activeJob, CHAT_AS_CLIENT) ? "Chat" : "Message"}
+                            {unreadFor(activeJob.id) > 0 && (
+                              <span style={{ position:"absolute", top:-6, right:-6, minWidth:18, height:18, padding:"0 .3rem", borderRadius:999, background:"var(--ff-c10)", color:"#fff", fontSize:".68rem", fontWeight:700, display:"flex", alignItems:"center", justifyContent:"center" }}>
+                                {unreadFor(activeJob.id) > 9 ? "9+" : unreadFor(activeJob.id)}
+                              </span>
+                            )}
+                          </button>
+                        )}
                         {activeJob?.id && <div style={{ fontSize:".72rem", fontFamily:"monospace", color:"var(--ff-c10)" }} title="Quote this Job ID when filing a claim">{jobCode(activeJob.id)}</div>}
                         {bidsOnScreen && (
                           <button
@@ -3782,20 +3848,14 @@ export default function ClientDashboard() {
                         <div style={{ fontSize:"1rem", fontWeight:500 }}>{contractor.first_name} {contractor.last_name}</div>
                         <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .5)" }}>{contractor.specialties?.[0] ?? "Your contractor"}</div>
                       </div>
-                      {activeJob && (
-                        <button style={{ ...s.btn, marginLeft:"auto", color:"var(--ff-text)", borderColor:"rgba(var(--ff-accent-rgb), .35)", background:"rgba(var(--ff-accent-rgb), .12)", display:"flex", alignItems:"center", gap:".4rem" }} onClick={() => { setChatJob(activeJob); if (unreadFor(activeJob.id) > 0) void markConvRead(activeJob.id); }}>
-                          <Ic name="message-square" size={14} />
-                          {/* `viewer: "client"` is explicit so the contractor-only
-                              payout lock can never leak to this side — a client
-                              is never punished for their pro's Stripe setup. */}
-                          {chatReadOnly(activeJob, CHAT_AS_CLIENT) ? "View chat" : "Message " + contractor.first_name}
-                          {unreadFor(activeJob.id) > 0 && (
-                            <span style={{ minWidth:18, height:18, padding:"0 .3rem", borderRadius:999, background:"var(--ff-c10)", color:"#fff", fontSize:".68rem", fontWeight:700, display:"flex", alignItems:"center", justifyContent:"center" }}>
-                              {unreadFor(activeJob.id) > 9 ? "9+" : unreadFor(activeJob.id)}
-                            </span>
-                          )}
-                        </button>
-                      )}
+                      {/* ⚠️ THE MESSAGE BUTTON IS NOT HERE ANY MORE (2026-12-19).
+                          It moved to the request card's header — see the long
+                          note there. Do not add a second one back: two controls
+                          opening the same thread on one screen is the clutter the
+                          owner asked us to clear, and the header copy is the one
+                          that is reachable without scrolling past the payment
+                          block on a phone. This card is now identity only: who
+                          your pro is, and what they do. */}
                     </div>
                   </DashCard>
                 )}

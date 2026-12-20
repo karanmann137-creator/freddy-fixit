@@ -16,7 +16,9 @@
 // difference beyond one chip — the dashboard merges the lists and decides which
 // drawer a tap opens.
 
-import { Ic } from "@/components/Ic";
+// No `Ic` import any more — the only glyph on a row was the map pin beside the
+// location, and the location came off the row on 2026-12-19. `noUnusedLocals` in
+// tsconfig.check.json makes that removal mandatory rather than tidy.
 import { SkRow } from "@/components/Skeleton";
 import { conversationKey, inboxTime, type Conversation } from "@/lib/chatUnread";
 
@@ -27,6 +29,24 @@ export function partyName(c: Conversation): string {
   // row whose whole point is that the client is still choosing.
   if (c.kind === "bid") return c.i_am === "client" ? "A contractor who bid" : "A client";
   return c.i_am === "client" ? "Your contractor" : "Your client";
+}
+
+/**
+ * THE HEADLINE OF A ROW IS THE JOB, NOT THE PERSON (2026-12-19).
+ *
+ * It used to be the person, with the service name demoted to a grey chip on the
+ * third line beside the location. The owner's words were: "so they know which
+ * job the messages are coming from". A client holds one thread per bidder on the
+ * same request, so at bid stage the person is the LEAST distinguishing thing on
+ * the row — five rows reading "A contractor who bid" over the same snippet is a
+ * list you cannot navigate. The job is what tells them apart.
+ *
+ * Fallback is never blank and never a uuid: a bid thread with no service text
+ * is still honestly "a job you're getting estimates on".
+ */
+function threadTitle(c: Conversation): string {
+  if (c.service_needed) return c.service_needed;
+  return c.kind === "bid" ? "A job you're getting estimates on" : "Your job";
 }
 
 function initials(name: string): string {
@@ -131,54 +151,50 @@ export default function MessagesInbox({
             }}>{initials(name)}</div>
 
             <div style={{ flex: 1, minWidth: 0 }}>
+              {/* Line 1 — WHICH JOB, plus the time. */}
               <div style={{ display: "flex", alignItems: "baseline", gap: ".5rem" }}>
                 <span style={{
                   flex: 1, minWidth: 0, color: "var(--ff-text)", fontSize: ".92rem",
                   fontWeight: unread ? 600 : 500,
                   overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                }}>{name}</span>
+                }}>{threadTitle(c)}</span>
                 <span style={{ flexShrink: 0, fontSize: ".72rem", color: "rgba(var(--ff-muted), .5)" }}>
                   {inboxTime(c.last_message_at)}
                 </span>
               </div>
 
+              {/* Line 2 — WHO, and whether anyone is hired yet. The two belong on
+                  one line: "Before hiring" is a fact about this person's standing
+                  on this job, not a separate attribute of the row. */}
               <div style={{
-                marginTop: ".15rem", fontSize: ".82rem", lineHeight: 1.45,
-                color: unread ? "var(--ff-text)" : "rgba(var(--ff-muted), .7)",
-                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-              }}>{snippet}</div>
-
-              <div style={{
-                marginTop: ".3rem", display: "flex", alignItems: "center", gap: ".4rem",
-                flexWrap: "wrap", fontSize: ".72rem", color: "rgba(var(--ff-muted), .5)",
+                marginTop: ".1rem", display: "flex", alignItems: "center", gap: ".4rem",
+                minWidth: 0, fontSize: ".78rem", color: "rgba(var(--ff-muted), .65)",
               }}>
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
                 {/* A bid row is a conversation about a job that doesn't exist yet, so
                     it carries no schedule, no payment and no agreement. Saying so on
                     the row is what stops it reading as a job the reader has lost. */}
                 {c.kind === "bid" && (
                   <span style={{
-                    padding: ".14rem .45rem", borderRadius: 999, flexShrink: 0,
+                    padding: ".14rem .45rem", borderRadius: 999, flexShrink: 0, fontSize: ".7rem",
                     background: "rgba(var(--ff-accent-rgb), .12)", border: "1px solid rgba(var(--ff-accent-rgb), .28)",
                     color: "var(--ff-c10)", fontWeight: 600, whiteSpace: "nowrap",
                   }}>Before hiring</span>
                 )}
-                {c.service_needed && (
-                  <span style={{
-                    padding: ".14rem .45rem", borderRadius: 999,
-                    background: "rgba(var(--ff-fg), .06)", border: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)",
-                    maxWidth: "min(200px, 60%)", overflow: "hidden",
-                    textOverflow: "ellipsis", whiteSpace: "nowrap",
-                  }}>{c.service_needed}</span>
-                )}
-                {c.location && (
-                  <span style={{
-                    display: "inline-flex", alignItems: "center", gap: "var(--ff-s1)",
-                    minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                  }}>
-                    <Ic name="map-pin" size={11} />{c.location}
-                  </span>
-                )}
               </div>
+
+              {/* Line 3 — the preview. */}
+              <div style={{
+                marginTop: ".2rem", fontSize: ".82rem", lineHeight: 1.45,
+                color: unread ? "var(--ff-text)" : "rgba(var(--ff-muted), .55)",
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+              }}>{snippet}</div>
+
+              {/* The location was a fourth line on every row and answered a question
+                  nobody asks of their own inbox — they know where their own house is,
+                  and on a bid row the pro's area is on the bid card where it affects
+                  the decision. Dropped 2026-12-19 with the three-state rule in mind:
+                  this is "not needed yet → hide", not a failed read. */}
             </div>
 
             {unread && (

@@ -403,7 +403,14 @@ ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 # checker never counted them in either direction -- the net -1 is the gap alone.
 # Same lesson as the ninth fall: the win came from deleting a layout (a column
 # of three ragged intrinsic widths) rather than from quantizing its literals.
-SPACING_BASELINE = 1455
+# 1455 -> 1454 on 2026-12-19, ELEVENTH fall, one literal, same shape as the
+# tenth: the client's "Message your pro" control moved out of the Your Contractor
+# card -- where it sat below the timeline, the contract panel and the payment
+# block -- up into the request card's header, and the rewritten copy spells its
+# icon gap `var(--ff-s1)` where the old one had `gap:".4rem"`. The inbox row
+# rewrite that shipped with it is net zero: it dropped the location line and its
+# raw marginTop and added a who-line carrying one of its own.
+SPACING_BASELINE = 1454
 
 SPACING_PROP = (
     r"(?:gap|rowGap|columnGap|padding|paddingTop|paddingBottom|paddingLeft"
