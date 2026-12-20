@@ -11,7 +11,12 @@ import {
   Hero, HeroSub, PassMeta, PassMetaItem,
   JobSwitcher,
   Group, Sheet, Row, type RowTone,
-  Pill, 
+  // `Pill` left this import on 2026-12-19 with the Current Request card's status
+  // chip. It published STATUS_META's vocabulary ("Awaiting estimates") while
+  // <StateLine> published the same fact 300px above it in the dashboards' shared
+  // vocabulary ("OUT TO PROS"), and two names for one state is the repeat that
+  // makes a client wonder which is true. ClientHistoryTab still imports Pill on
+  // its own, where a pill per row IS the only status on screen.
   Button,
   AttentionCard,
   DashShell, DashContent, DashCard,
@@ -78,7 +83,10 @@ import FadeImg from "@/components/FadeImg";
 import ClientProsTab from "./client/ClientProsTab";
 import ClientRecurringTab from "./client/ClientRecurringTab";
 import DeadEnd from "@/components/ui/DeadEnd";
-import { reqSearchFields, STATUS_META, canRemoveRequest, type ClientTab } from "./client/shared";
+// `STATUS_META` came out with the status pill above. It is still the right home
+// for that label set — ClientHistoryTab reads it — it just has no second reader
+// on this page any more.
+import { reqSearchFields, canRemoveRequest, type ClientTab } from "./client/shared";
 import ClientHistoryTab from "./client/ClientHistoryTab";
 
 
@@ -2292,7 +2300,15 @@ export default function ClientDashboard() {
     // and it sits above the conversational rows because a week of silence is the
     // one thing on this card the client can actually act on.
     if (canRepost) attn.push({ key: "repost", icon: "refresh", tone: "warn", hero: "Your pro has gone quiet.", text: "It's been over a week since you chose your pro with no time or price agreed — you can re-post your job to other pros.", cta: "Re-post my job", onClick: () => focusAnchor("ffc-repost"), ownsScroll: true });
-    if (!activeJob && clientBids.length > 0) attn.push({ key: "bids", icon: "user-check", tone: "accent", hero: clientBids.length + " pro" + (clientBids.length === 1 ? " has" : "s have") + " sent you an estimate.", text: clientBids.length + " pro" + (clientBids.length === 1 ? " has" : "s have") + " bid on your request — pick the one you like.", cta: "See bids", onClick: () => focusAnchor("ffc-bids"), ownsScroll: true });
+    // ⚠️ `hero` AND `text` ARE RENDERED TOGETHER, TWO LINES APART — so `text`
+    // must not restate `hero` (2026-12-19). This row used to read "3 pros have
+    // sent you an estimate." over "3 pros have bid on your request — pick the
+    // one you like.": the same count and the same fact, twice, in the loudest
+    // 100px on the page. `text` now carries the thing the client does NOT
+    // already know, which is that looking costs nothing — and that sentence
+    // used to live a second time on the estimates block below, which has now
+    // dropped it. The count stays in `hero` only.
+    if (!activeJob && clientBids.length > 0) attn.push({ key: "bids", icon: "user-check", tone: "accent", hero: clientBids.length + " pro" + (clientBids.length === 1 ? " has" : "s have") + " sent you an estimate.", text: "Nothing is charged until you approve a price and sign the agreement.", cta: "See bids", onClick: () => focusAnchor("ffc-bids"), ownsScroll: true });
     // A live request with no photo. This is the only row here that isn't
     // about something already owed — it's about the quality of the
     // estimates still to come, which is why it sits below every money row
@@ -3018,16 +3034,28 @@ export default function ClientDashboard() {
                 deep link from the bid email. */}
             {activeReq && activeReq.status === "pending" && clientBids.length > 0 && (
               <div {...anchor("ffc-bids")} style={{ ...anchorPad, marginBottom:"1.25rem", padding:"1.25rem", borderRadius:"12px", background:"rgba(var(--ff-accent-rgb), .06)", border:"1px solid rgba(var(--ff-accent-rgb), .2)" }}>
-                <div style={{ display:"flex", alignItems:"baseline", justifyContent:"space-between", gap:".75rem", flexWrap:"wrap" as const, marginBottom: "var(--ff-s1)" }}>
-                  <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.35rem", letterSpacing:".03em", lineHeight:1.1, color:"var(--ff-text)" }}>Your estimates</div>
-                  {/* Deliberately a bare count, not "N of 5". The bid cap is 7 and the
-                      marketing under-promise is 5, so a denominator here would either
-                      render "6 of 5" or promise a number we don't control. */}
-                  <div style={{ fontSize:".78rem", fontWeight:700, color:"var(--ff-c10)" }}>{clientBids.length} estimate{clientBids.length === 1 ? "" : "s"}</div>
-                </div>
-                <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .6)", marginBottom:".75rem", lineHeight:1.5 }}>
-                  For <strong style={{ color:"var(--ff-text)", fontWeight:600 }}>{activeReq.service_needed}</strong>. Pick the pro you want — nothing is charged until you approve their price and sign the agreement.
-                </div>
+                {/* ⚠️ A HEADING AND NOTHING ELSE (2026-12-19). Three things came
+                    off this block, and all three were still on the screen a
+                    few hundred pixels above it:
+
+                    — the "N estimates" count chip. The pass's hero IS the
+                      count ("3 pros have sent you an estimate."), so this was
+                      the same number twice, and the cards below are literally
+                      countable. The old note here explained why it was a bare
+                      count rather than "N of 5"; that reasoning now has
+                      nothing to apply to, which is the point.
+                    — "For <service>." The card below is now titled with the
+                      service name, and the switcher rail above is a chip of
+                      it. Three namings of one job.
+                    — "nothing is charged until you approve their price and
+                      sign the agreement." MOVED, not deleted — it is the
+                      bids attention row's `text` now, so it is said once, at
+                      the top, where the client is actually looking.
+
+                    The heading itself stays: bid cards need a section label,
+                    and "Your estimates" is the only thing on this block that
+                    isn't said anywhere else. */}
+                <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.35rem", letterSpacing:".03em", lineHeight:1.1, color:"var(--ff-text)", marginBottom:"var(--ff-s2)" }}>Your estimates</div>
                 {Object.keys(bidMatch).length > 0 && (
                   <div style={{ fontSize:".72rem", color:"rgba(var(--ff-muted), .55)", marginBottom:".6rem", display:"flex", alignItems:"center", gap:".35rem" }}>
                     <Ic name="sparkles" size={12} color="var(--ff-c10)" />Ranked by match quality — rating, jobs done, response speed and area fit.
@@ -3189,26 +3217,50 @@ export default function ClientDashboard() {
                   <DashCard>
                     <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:".75rem", flexWrap:"wrap" as const, marginBottom: showReqDetail ? undefined : ".25rem" }}>
                       <div style={{ display:"flex", alignItems:"center", gap:".6rem", flexWrap:"wrap" as const, minWidth:0 }}>
-                        {/* The shared `.ffd-cardtitle` class directly, NOT
-                            DashCard's `title` prop and not <DashCardTitle>: the
-                            prop renders the caption as the card's first block,
-                            and this one has to sit INSIDE a flex row beside the
-                            status pill. The class carries margin-bottom:
-                            var(--ff-s5), which is wrong for a flex child, so the
-                            one declaration that does not apply here is
-                            overridden inline and the other four still come from
-                            the shared rule. Same precedent as Admin's filter
-                            chips, which take `.ffd-tab` without <DashTabs>. */}
-                        <div className="ffd-cardtitle" style={{ marginBottom: 0 }}>Current Request</div>
-                        {/* No icon inside the chip. It sits directly beside the
-                            words "Current Request", so the label already has all
-                            the context it needs, and a 12px glyph at that size
-                            was reading as a smudge. In the history list the same
-                            glyph moved into the Row's icon column, where it has
-                            room. */}
-                        <Pill tone={STATUS_META[activeReq.status]?.tone ?? "neutral"}>
-                          {STATUS_META[activeReq.status]?.label ?? activeReq.status}
-                        </Pill>
+                        {/* ⚠️ THIS CARD IS TITLED WITH THE JOB, NOT WITH THE WORDS
+                            "CURRENT REQUEST" (2026-12-19).
+                            Owner: "there shouldnt be any repeat information".
+
+                            "Current Request" told the client nothing — the whole
+                            tab is about the current request, and the switcher
+                            rail at the top of the page already marks which one
+                            is active. Meanwhile the service name was printed
+                            FOUR times on one screen: the rail chip, the
+                            estimates block's "For <service>", this card's
+                            collapsed recap line, and the Service cell of the
+                            metadata grid. Titling the card with the service
+                            retires three of those four at once — the recap line
+                            and the grid cell below have both dropped it, and
+                            the estimates block has dropped its copy too.
+
+                            ⚠️ THE STATUS PILL IS GONE WITH IT, and that was the
+                            worse repeat of the two. It rendered
+                            STATUS_META[status].label — "Awaiting estimates",
+                            "Matched" — while the pass band at the top of the
+                            same page renders <StateLine> for the same fact in
+                            a different vocabulary ("YOUR TURN", "OUT TO PROS",
+                            "BOOKED IN"). Two names for one state, 300px apart,
+                            is not redundancy the client reads past; it is the
+                            thing that makes them wonder which one is true.
+                            StateLine is the survivor because it is written as a
+                            state, it carries the pulse for "your turn", and it
+                            is the grammar all three dashboards share.
+
+                            `STATUS_META` and `Pill` left this file's imports in
+                            the same edit — noUnusedLocals makes that mandatory.
+                            ClientHistoryTab still uses both, where a Pill per
+                            row IS the only status on screen.
+
+                            Still `.ffd-cardtitle` applied directly rather than
+                            DashCard's `title` prop: the prop renders the caption
+                            as the card's own first block, and this has to sit
+                            inside the flex row that holds the Message chip. The
+                            class's margin-bottom is wrong for a flex child, so
+                            that one declaration is overridden inline and the
+                            other four still come from the shared rule. */}
+                        <div className="ffd-cardtitle" style={{ marginBottom: 0, minWidth: 0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" as const }}>
+                          {activeReq.service_needed ?? "Your request"}
+                        </div>
                       </div>
                       <div style={{ display:"flex", alignItems:"center", gap:".75rem", flexShrink:0 }}>
                         {/* ── THE MESSAGE ENTRY FOR THIS REQUEST (2026-12-19) ──
@@ -3265,15 +3317,27 @@ export default function ClientDashboard() {
                       </div>
                     </div>
                     {/* One-line recap so the collapsed card still says WHICH request
-                        this is — the sidebar chips only appear past one open request. */}
-                    {!showReqDetail && (
+                        this is — the sidebar chips only appear past one open request.
+                        ⚠️ THE SERVICE NAME CAME OFF THIS LINE (2026-12-19): the card
+                        title directly above now IS the service name, so printing it
+                        again here put the same two words twice in 40 vertical pixels.
+                        What's left is the part the title can't carry — where and when
+                        — and the whole line hides when neither is known rather than
+                        rendering a bare separator. */}
+                    {!showReqDetail && Boolean(activeReq.location || activeReq.preferred_schedule) && (
                       <div style={{ fontSize:".84rem", color:"rgba(var(--ff-muted), .6)", lineHeight:1.5, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" as const }}>
-                        {activeReq.service_needed}{activeReq.location ? " · " + activeReq.location : ""}{activeReq.preferred_schedule ? " · " + activeReq.preferred_schedule : ""}
+                        {[activeReq.location, activeReq.preferred_schedule].filter(Boolean).join(" · ")}
                       </div>
                     )}
                     {showReqDetail && (<>
+                    {/* No Service cell. It was the fourth printing of the service
+                        name on one screen (rail chip, estimates block, recap line,
+                        here); the card title is the one that survives, because it
+                        is the one the client is already reading to tell two open
+                        requests apart. Three cells in a two-column grid is a
+                        deliberate ragged last row, not an oversight. */}
                     <div style={{ display:"grid", gridTemplateColumns:"repeat(2, minmax(0, 1fr))", gap:".75rem 1.5rem", margin:"1rem 0 1.25rem" }}>
-                      {[["Service", activeReq.service_needed], ["Location", activeReq.location], ["Schedule", activeReq.preferred_schedule], ["Submitted", new Date(activeReq.created_at).toLocaleDateString()]].map(([l,v]) => (
+                      {[["Location", activeReq.location], ["Schedule", activeReq.preferred_schedule], ["Submitted", new Date(activeReq.created_at).toLocaleDateString()]].map(([l,v]) => (
                         <div key={l}>
                           <div style={{ fontSize:".7rem", textTransform:"uppercase" as const, letterSpacing:".1em", color:"rgba(var(--ff-muted), .4)" }}>{l}</div>
                           <div style={{ fontSize:".9rem", color:"var(--ff-text)", marginTop:".1rem", wordBreak:"break-word" as const }}>{v}</div>

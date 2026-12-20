@@ -410,7 +410,13 @@ ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 # icon gap `var(--ff-s1)` where the old one had `gap:".4rem"`. The inbox row
 # rewrite that shipped with it is net zero: it dropped the location line and its
 # raw marginTop and added a who-line carrying one of its own.
-SPACING_BASELINE = 1454
+# 1454 -> 1452 on 2026-12-19, TWELFTH fall, two literals, and for once not a
+# rewrite: the de-dupe pass on the client Requests tab DELETED the nodes that
+# carried them. The "Your estimates" count chip and the Current Request card's
+# status pill both restated something already on screen a few hundred pixels
+# away, so they went, and their spacing went with them. Closed to the tree in
+# the ship that noticed it -- slack above the measured tree is the defect.
+SPACING_BASELINE = 1452
 
 SPACING_PROP = (
     r"(?:gap|rowGap|columnGap|padding|paddingTop|paddingBottom|paddingLeft"
