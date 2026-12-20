@@ -195,6 +195,41 @@ INVARIANTS = {
         # and loses the only control for it anywhere -- "Review & sign", "Pay
         # balance", "Pick your pro" -- with nothing thrown.
         "runAttn(attnRows[0])",
+        # 2026-12-20: the three-state contract gate on the four payment buttons
+        # (two deposit copies, two balance copies). The hide-until-needed rule
+        # was applied to the highest-risk surface on the platform, so it is
+        # needled in BOTH directions, which is unusual and deliberate.
+        #
+        # `payBlockedByContract` is the hide. Its absence shows a payment button
+        # on a job whose agreement is genuinely unsigned -- not a charge (the
+        # button stays `disabled` on `contractBlocked`, and the edge functions
+        # fail closed with HTTP 428 regardless), but it is the dead control the
+        # owner asked us to stop rendering, four times over on the one screen
+        # where a greyed-out "Pay" is most alarming.
+        #
+        # `contractGateNote()` is the REASON. This is the half whose absence is
+        # genuinely invisible and genuinely bad: drop it and the button is
+        # hidden with nothing in its place, so the client sees a job, a price
+        # and no way to pay -- the "we hid it and said nothing" state, which
+        # reads as a broken checkout and generates the support call that the
+        # three-state rule exists to prevent. The note is the entire difference
+        # between "blocked and we know why" and a blank space.
+        #
+        # MIN_COUNTS carries 4 on each because the four copies are
+        # byte-identical and a plain `in` test passes while three are gone.
+        "payBlockedByContract",
+        "contractGateNote()",
+        # The DECLARATION, needled separately from its four uses, because the
+        # dangerous edit here is not deleting it -- it is deleting the
+        # `&& !contractCheckError` half. That reads like a simplification, it
+        # typechecks, and it quietly converts a FAILED READ into a hidden
+        # checkout: `contractBlocked` starts true and only clears on a positive
+        # `contract_signed`, so a dropped network call would hide the pay button
+        # from every client on the platform with no error on any surface. The
+        # note would even still render, saying "we couldn't verify" -- with
+        # nothing to press and no button coming back. That is the unreachable
+        # checkout, which is the one thing the DeadEnd rule exists to forbid.
+        "const payBlockedByContract = contractBlocked && !contractCheckError;",
     ],
     # 2026-11-19: the client's only route to a STATEMENT OF ACCOUNT -- a year of
     # spending on one page. MIN_COUNTS carries the count: it renders on BOTH
@@ -626,6 +661,18 @@ MIN_COUNTS = {
     # every tab. Band and card must stay IDENTICAL (row 0 / rows 1+ of one list).
     ("src/pages/ContractorDashboard.tsx", '{activeTab === "jobs" && ('): 4,
     ("src/pages/client/ClientHistoryTab.tsx", "{bookkeeping}"): 2,
+    # Four payment surfaces, two deposit copies and two balance copies, and the
+    # gate has to be on all four. Three-of-four is the worst outcome available:
+    # it passes a plain `in` test, it looks right on whichever copy you opened,
+    # and the one that slipped is a dead "Pay" button on an unsigned agreement
+    # -- or, on the note, a hidden button with no reason given at all.
+    #
+    # The name floor is 5, not 4: four uses plus the `const` line, which the
+    # bare name also matches. The separate whole-expression needle on that line
+    # is not redundant with this -- this one would be satisfied by a declaration
+    # reworded to drop `!contractCheckError`, which is the dangerous edit.
+    ("src/pages/ClientDashboard.tsx", "payBlockedByContract"): 5,
+    ("src/pages/ClientDashboard.tsx", "contractGateNote()"): 4,
 }
 
 

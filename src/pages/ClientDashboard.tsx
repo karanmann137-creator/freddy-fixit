@@ -64,7 +64,12 @@ import DismissX from "@/components/DismissX";
 import { peekReferralError } from "@/lib/referralCode";
 import { sendContractCopy, CONTRACT_COPY_FAILED } from "@/lib/contractCopy";
 import ConfirmDialog, { type ConfirmState } from "@/components/ConfirmDialog";
-import ProfileCompletionModal from "@/components/ProfileCompletionModal";
+// NO PROFILE COMPLETION MODAL HERE ANY MORE (2026-12-20) — the client half of
+// that modal listed exactly two items, phone and name, which is the same pair
+// the inline "Complete your profile" banner below already lists with a button
+// that works. The modal's own button called setLocation("/client-dashboard"),
+// the path the client was already on, so wouter no-opped it: the modal closed
+// and nothing happened. The banner is the surface that survives.
 // NO FREDDY REWIND IMPORT HERE ANY MORE (2026-12-19) — the client's year-in-
 // review was removed from this dashboard by owner instruction. See the Account
 // tab below for the reasoning. The component file is GONE too, later the same
@@ -1152,10 +1157,31 @@ export default function ClientDashboard() {
     }
     payments.push({ label: balance > 0.005 ? "Balance owing" : "Amount owing", value: money(balance), kind: "total" });
 
+    // PLAIN ENGLISH, NOT THE ENUM (2026-12-20). This line used to print the raw
+    // `jobs.status` with the underscores swapped for spaces, so a client opening
+    // their own invoice read "pending confirmation" — which reads as "we haven't
+    // confirmed your payment yet" and is the single most alarming thing a
+    // document with a dollar figure on it can say. It actually means the pro has
+    // marked the work done and is waiting on the CLIENT. This is a document the
+    // client may forward to an insurer or a landlord, so it gets sentences a
+    // stranger can read, not column values.
+    //
+    // The fallback deliberately keeps the old de-underscored enum rather than
+    // "—": a status added to the DB later should still print something true,
+    // and a blank cell on an invoice looks like a bug in the invoice.
+    const statusWords: Record<string, string> = {
+      assigned: "Pro assigned",
+      scheduled: "Scheduled",
+      in_progress: "Work under way",
+      pending_confirmation: "Waiting on your confirmation",
+      completed: "Completed",
+      cancelled: "Cancelled",
+    };
+    const rawStatus = String(j?.status ?? "");
     const details: DocLine[] = [
       { label: "Job number", value: jobCode(j?.id) },
       { label: "Service", value: service },
-      { label: "Status", value: String(j?.status ?? "").replace(/_/g, " ") || "—" },
+      { label: "Status", value: statusWords[rawStatus] ?? (rawStatus.replace(/_/g, " ") || "—") },
     ];
     if (j?.scheduled_date) details.push({ label: "Scheduled", value: docDate(j.scheduled_date) });
     if (j?.client_confirmed_at) details.push({ label: "Completed", value: docDate(j.client_confirmed_at) });
@@ -2161,6 +2187,52 @@ export default function ClientDashboard() {
     primaryBtn: { minHeight:"var(--ff-h-ctl)", padding:"0 var(--ff-s5)", background:"var(--ff-accent-500)", color:"#fff", border:"none", borderRadius:"var(--ff-r2)", boxShadow:"var(--ff-lift-2)", fontFamily:"'Bebas Neue',sans-serif", fontSize:".95rem", letterSpacing:".09em", cursor:"pointer" },
   };
 
+  // ── THE CONTRACT GATE HAS THREE STATES, NOT TWO (2026-12-20) ───────────────
+  // `contractBlocked` is true for two situations whose correct UI is opposite,
+  // and until this pass all four payment surfaces treated them the same: an
+  // always-visible payment button, greyed out, above a line of explanation.
+  //
+  //   • A SETTLED REFUSAL — the agreement genuinely is not signed. Paying is
+  //     not possible yet and no amount of pressing changes that, so the button
+  //     is HIDDEN and the note names the thing that clears it. That is the
+  //     owner's rule: a dead control is worse than no control, and the space a
+  //     greyed-out "Pay $X" takes up reads as "the site is broken".
+  //
+  //   • `contractCheckError` — WE COULD NOT TELL. `contractBlocked` starts
+  //     `true` and only clears on a positive `contract_signed`, so a failed
+  //     check lands here too. This one must NEVER hide: hiding a control on a
+  //     failed read is the unreachable feature, and on this surface it is the
+  //     unreachable CHECKOUT. The button stays, disabled, and the note says to
+  //     refresh — the one thing that can actually resolve it.
+  //
+  // ⚠️ `contractBlocked` stays in every `disabled` expression regardless. The
+  // hide is a second, stricter layer on top of it, never a replacement — the
+  // gate fails closed server-side (HTTP 428) and the browser must not be the
+  // only thing standing between an unsigned agreement and a charge.
+  const payBlockedByContract = contractBlocked && !contractCheckError;
+  const contractGateNote = () => !contractBlocked ? null : (
+    <div style={{ fontSize:".82rem", color:"var(--ff-warn)", marginBottom:".6rem", lineHeight:1.5 }}>
+      <Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />
+      {contractCheckError
+        ? "We couldn't verify the service agreement. Please refresh the page and try again."
+        : "Please sign the service agreement above — the payment button appears once it's signed."}
+    </div>
+  );
+
+  // ONE unread badge (2026-12-20). This existed twice — on the per-bid "Ask a
+  // question" button and on the job's Message button — at minWidth 16/fontSize
+  // .62rem and minWidth 18/fontSize .68rem, which is a difference nobody chose.
+  // Each copy also called its `unreadFor(...)` THREE times (the >0 guard, the
+  // >9 test and the render), so a count that changed mid-render could show a
+  // badge whose number disagreed with the guard that drew it. Returning null at
+  // n <= 0 absorbs the guard, so a call site is one expression and the two
+  // badges cannot drift apart again.
+  const unreadBadge = (n: number) => n <= 0 ? null : (
+    <span style={{ position:"absolute", top:-6, right:-6, minWidth:18, height:18, padding:"0 .3rem", borderRadius:999, background:"var(--ff-c10)", color:"#fff", fontSize:".68rem", fontWeight:700, display:"flex", alignItems:"center", justifyContent:"center" }}>
+      {n > 9 ? "9+" : n}
+    </span>
+  );
+
   // A time the CONTRACTOR named in the chat, waiting on this client to accept or
   // counter. `chat_time_by` is whoever typed it, so this never prompts the person
   // who suggested it. Realtime merges UPDATEs into activeJob, so an accepted time
@@ -2344,16 +2416,20 @@ export default function ClientDashboard() {
       // in `text` would have published "the balance is due" with no number
       // anywhere on the screen's loudest 100px. Money goes in the line that is
       // always rendered.
-      attn.push({ key: "balance", turn: true, icon: "dollar", tone: "accent", hero: "Your pro finished — $" + jobBalance(activeJob).toFixed(2) + " balance due.", text: "Pay the remaining $" + jobBalance(activeJob).toFixed(2) + " so you can confirm and release their payment.", cta: "Pay balance", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
+      // `text` deliberately does NOT repeat the figure: the hero carries it, the
+      // two lines render together, and a number stated twice two lines apart is
+      // the repetition the owner reported. This line carries what the hero
+      // cannot — where the money sits until the client confirms.
+      attn.push({ key: "balance", turn: true, icon: "dollar", tone: "accent", hero: "Your pro finished — $" + jobBalance(activeJob).toFixed(2) + " balance due.", text: "This is held with your deposit until you confirm the work — your pro isn't paid before that.", cta: "Pay balance", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
     }
-    if (activeJob?.price_change_pending) attn.push({ key: "price", turn: true, icon: "dollar", tone: "accent", hero: "Your pro proposed a new price.", text: "Your pro proposed a new price — review and approve or decline.", cta: "Review price", onClick: () => focusAnchor("ffc-price"), ownsScroll: true });
-    if (activeJob?.status === "assigned" && activeJob?.price_hike_from != null && Number(activeJob.amount ?? 0) > Number(activeJob.price_hike_from) + 0.005) attn.push({ key: "hike", turn: true, icon: "alert-triangle", tone: "warn", hero: "Your pro raised the price after you picked them.", text: "Your pro raised the price after you picked them — approve it or re-open to other pros.", cta: "Review price", onClick: () => focusAnchor("ffc-hike"), ownsScroll: true });
+    if (activeJob?.price_change_pending) attn.push({ key: "price", turn: true, icon: "dollar", tone: "accent", hero: "Your pro proposed a new price.", text: "Nothing is charged until you approve it — have a look at what changed first.", cta: "Review price", onClick: () => focusAnchor("ffc-price"), ownsScroll: true });
+    if (activeJob?.status === "assigned" && activeJob?.price_hike_from != null && Number(activeJob.amount ?? 0) > Number(activeJob.price_hike_from) + 0.005) attn.push({ key: "hike", turn: true, icon: "alert-triangle", tone: "warn", hero: "Your pro raised the price after you picked them.", text: "You can accept the new price or re-open the job to other pros — you're not charged either way until you choose.", cta: "Review price", onClick: () => focusAnchor("ffc-hike"), ownsScroll: true });
     // Only chase the confirmation once the job is paid in full — on a part-paid
     // job the confirm button is disabled (confirm_job_completion raises), and
     // the "balance" row above is already asking for the right thing.
-    else if (activeJob?.status === "pending_confirmation" && !activeJob?.is_milestone && jobFullyFunded(activeJob)) attn.push({ key: "confirm", turn: true, icon: "check-circle", tone: "accent", hero: "Your pro says the job is done.", text: "Your pro marked the job complete — confirm the work to release payment.", cta: "Confirm now", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
-    if (activeJob?.status === "assigned" && activeJob?.schedule_proposed_at && !activeJob?.client_approved_at && !(activeJob?.client_rescheduled_at && !activeJob?.reschedule_accepted_at)) attn.push({ key: "sched", turn: true, icon: "calendar", tone: "accent", hero: "Your pro proposed a time and price.", text: "Your pro proposed a time and price — approve it to book the visit.", cta: "Review proposal", onClick: () => focusAnchor("ffc-sched"), ownsScroll: true });
-    if (activeJob?.status === "assigned" && activeJob?.walkthrough_proposed_at && !activeJob?.walkthrough_approved_at) attn.push({ key: "walkthrough", turn: true, icon: "calendar", tone: "accent", hero: "Your pro wants a free walkthrough first.", text: "Your pro wants to do a free walkthrough before pricing — confirm the visit time.", cta: "Review time", onClick: () => focusAnchor("ffc-walkthrough"), ownsScroll: true });
+    else if (activeJob?.status === "pending_confirmation" && !activeJob?.is_milestone && jobFullyFunded(activeJob)) attn.push({ key: "confirm", turn: true, icon: "check-circle", tone: "accent", hero: "Your pro says the job is done.", text: "Check their finish photos first — confirming is what releases their payment, and it can't be undone.", cta: "Confirm now", onClick: () => focusAnchor("ffc-confirm"), ownsScroll: true });
+    if (activeJob?.status === "assigned" && activeJob?.schedule_proposed_at && !activeJob?.client_approved_at && !(activeJob?.client_rescheduled_at && !activeJob?.reschedule_accepted_at)) attn.push({ key: "sched", turn: true, icon: "calendar", tone: "accent", hero: "Your pro proposed a time and price.", text: "Approving books it in — or suggest a different time if that date doesn't work for you.", cta: "Review proposal", onClick: () => focusAnchor("ffc-sched"), ownsScroll: true });
+    if (activeJob?.status === "assigned" && activeJob?.walkthrough_proposed_at && !activeJob?.walkthrough_approved_at) attn.push({ key: "walkthrough", turn: true, icon: "calendar", tone: "accent", hero: "Your pro wants a free walkthrough first.", text: "They'll look at the work before quoting, so nothing is charged until you accept a price.", cta: "Review time", onClick: () => focusAnchor("ffc-walkthrough"), ownsScroll: true });
     // The match went quiet. canRepost is the SERVER's answer (job_repost_block),
     // so this row can never offer something the button would be refused for —
     // and it sits above the conversational rows because a week of silence is the
@@ -2544,7 +2620,10 @@ export default function ClientDashboard() {
     //    one case whose explanation genuinely cannot compress.
     if (attnRows.length > 0) {
       const meta: { label: string; value: string; accent?: boolean }[] = [];
-      if (contractor) meta.push({ label: "YOUR PRO", value: proName });
+      // YOUR PRO only when the label is YOUR TURN (2026-12-20). On the waiting
+      // half of this branch the label is already "WAITING ON <PRO>", so the
+      // strip would be printing the same name a second time 40px below it.
+      if (contractor && clientTurn) meta.push({ label: "YOUR PRO", value: proName });
       if (activeJob?.amount) meta.push({ label: "JOB TOTAL", value: money(activeJob.amount), accent: true });
       return {
         state: clientTurn ? ("turn" as State) : ("wait" as State),
@@ -2592,14 +2671,19 @@ export default function ClientDashboard() {
     //    `formatWhen` degrades to "the agreed time" rather than throwing or
     //    printing "Invalid Date" at a client.
     if (activeJob && activeJob.scheduled_at) {
+      // ⚠️ YOUR PRO AND ARRIVING ARE BOTH GONE (2026-12-20), and the comment
+      // below is what gave it away: it already admitted "the meta strip repeats
+      // the time under ARRIVING" and left it there. On this branch the label
+      // reads WAITING ON <PRO> and the hero reads "<Pro> is coming <when>." —
+      // so a strip carrying YOUR PRO: <Pro> and ARRIVING: <when> was the pro's
+      // name three times and the time twice, inside 150px. What it keeps is the
+      // one fact neither line states, which is the figure.
       const meta: { label: string; value: string; accent?: boolean }[] = [];
-      if (contractor) meta.push({ label: "YOUR PRO", value: proName });
-      meta.push({ label: "ARRIVING", value: formatWhen(activeJob.scheduled_at) });
       if (activeJob.amount) meta.push({ label: "AGREED", value: money(activeJob.amount) });
       // BOOKED IN was a fourth word for "waiting", and the client had to work
       // out from the phrasing that it meant nothing was on them. The hero
-      // already names the pro and the time, and the meta strip repeats the time
-      // under ARRIVING, so the label's only remaining job is whose court.
+      // already names the pro and the time, so the label's only remaining job
+      // is whose court the ball is in.
       return {
         state: "wait" as State,
         label: "WAITING ON " + proName.toUpperCase(),
@@ -2609,9 +2693,10 @@ export default function ClientDashboard() {
     }
 
     // 5. A pro is picked but nothing is scheduled — the ball is in their court.
+    //    YOUR PRO dropped here for the same reason as branch 4: the label says
+    //    WAITING ON <PRO> and the hero opens with the same name.
     if (activeJob) {
       const meta: { label: string; value: string; accent?: boolean }[] = [];
-      if (contractor) meta.push({ label: "YOUR PRO", value: proName });
       if (activeJob.amount) meta.push({ label: "QUOTED", value: money(activeJob.amount) });
       return {
         state: "wait" as State,
@@ -2875,6 +2960,18 @@ export default function ClientDashboard() {
 
       <DashContent className={tabAnim}>
         {(() => {
+          // GATED TO THE REQUESTS TAB (2026-12-20). This banner used to render
+          // above every tab, including the Account tab it points AT — so a
+          // client who followed it arrived at the profile form with the same
+          // banner still sitting over it telling them to go there. It also
+          // appeared over Messages and History, which cannot fix a phone
+          // number. Same reasoning as the state band: a prompt about getting
+          // started belongs on the tab you start from.
+          //
+          // Spelled as a positive test, per the gate rule — a `!==` gate adopts
+          // every tab added later into showing the banner.
+          const onRequestsTab = activeTab === "requests";
+          if (!onRequestsTab) return null;
           // Keys, not sentences: the dismissal is stored against WHAT is missing,
           // so it survives a copy change and — more importantly — returns on its
           // own if the gaps later change. Same idiom as the contractor's
@@ -2905,7 +3002,6 @@ export default function ClientDashboard() {
             </div>
           );
         })()}
-        <ProfileCompletionModal role="client" profile={profile} />
 
         {/* Stripe sends the client straight back here. Until this existed the four
             checkout functions redirected to `/client`, which is not a route, so
@@ -3338,11 +3434,7 @@ export default function ClientDashboard() {
                         onClick={() => setBidChat({ requestId: activeReq.id, contractorId: b.contractor_id, name: bidNames[b.contractor_id] ?? "Contractor", title: activeReq.service_needed })}
                       >
                         <Ic name="message-square" size={12} style={{ marginRight:4 }} />Ask a question
-                        {bid.unreadFor(activeReq.id, b.contractor_id) > 0 && (
-                          <span style={{ position:"absolute", top:-6, right:-6, minWidth:16, height:16, padding:"0 4px", borderRadius:999, background:"var(--ff-c10)", color:"#fff", fontSize:".62rem", fontWeight:700, display:"flex", alignItems:"center", justifyContent:"center" }}>
-                            {bid.unreadFor(activeReq.id, b.contractor_id) > 9 ? "9+" : bid.unreadFor(activeReq.id, b.contractor_id)}
-                          </span>
-                        )}
+                        {unreadBadge(bid.unreadFor(activeReq.id, b.contractor_id))}
                       </button>
                       {/* Passing is final for this pro and is remembered — a later
                           re-open never brings a passed-on estimate back. Owner
@@ -3471,11 +3563,7 @@ export default function ClientDashboard() {
                           >
                             <Ic name="message-square" size={13} />
                             {chatReadOnly(activeJob, CHAT_AS_CLIENT) ? "Chat" : "Message"}
-                            {unreadFor(activeJob.id) > 0 && (
-                              <span style={{ position:"absolute", top:-6, right:-6, minWidth:18, height:18, padding:"0 .3rem", borderRadius:999, background:"var(--ff-c10)", color:"#fff", fontSize:".68rem", fontWeight:700, display:"flex", alignItems:"center", justifyContent:"center" }}>
-                                {unreadFor(activeJob.id) > 9 ? "9+" : unreadFor(activeJob.id)}
-                              </span>
-                            )}
+                            {unreadBadge(unreadFor(activeJob.id))}
                           </button>
                         )}
                         {activeJob?.id && <div style={{ fontSize:".72rem", fontFamily:"monospace", color:"var(--ff-c10)" }} title="Quote this Job ID when filing a claim">{jobCode(activeJob.id)}</div>}
@@ -3915,12 +4003,10 @@ export default function ClientDashboard() {
                                     <div style={{ fontSize:".82rem", color:"var(--ff-success)", marginBottom:".4rem", lineHeight:1.5 }}><Ic name="check-circle" size={13} style={{ marginRight:4 }} />Deposit of ${jobFunded(activeJob).toFixed(2)} paid — your pro is booked in.</div>
                                     <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .8)", marginBottom:".6rem", lineHeight:1.5 }}>The remaining <strong>${jobBalance(activeJob).toFixed(2)}</strong> is due once the work is finished — you can pay it now or wait until then. It's <strong>held safely</strong> with your deposit, and everything is released to your contractor only after you confirm the job is done.</div>
                                     {autopayNote(activeJob, "once your pro marks the job complete")}
-                                    {contractBlocked && (
-                                      <div style={{ fontSize:".82rem", color:"var(--ff-warn)", marginBottom:".6rem", lineHeight:1.5 }}>
-                                        <Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />{contractCheckError ? "We couldn't verify the service agreement. Please refresh the page and try again." : "Please sign the service agreement above before paying the balance."}
-                                      </div>
+                                    {contractGateNote()}
+                                    {!payBlockedByContract && (
+                                      <button style={s.primaryBtn} disabled={busyBalance || contractBlocked || !!activeJob.price_change_pending} onClick={payBalance}>{busyBalance ? "Opening checkout…" : "Pay remaining $" + jobBalance(activeJob).toFixed(2)}</button>
                                     )}
-                                    <button style={s.primaryBtn} disabled={busyBalance || contractBlocked || !!activeJob.price_change_pending} onClick={payBalance}>{busyBalance ? "Opening checkout…" : "Pay remaining $" + jobBalance(activeJob).toFixed(2)}</button>
                                   </div>
                                 ) : (
                                   <div style={{ fontSize:".82rem", color:"var(--ff-success)", marginBottom:".6rem" }}><Ic name="check-circle" size={13} style={{ marginRight:4 }} />Payment secured — we'll release it to your contractor once you confirm the work is done.</div>
@@ -3985,13 +4071,11 @@ export default function ClientDashboard() {
                                 <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .75)", marginBottom:".6rem", lineHeight:1.5, padding:".6rem .75rem", borderRadius:"10px", background:"rgba(var(--ff-fg), .04)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .09)" }}>
                                   <Ic name="info" size={13} color="var(--ff-c10)" style={{ marginRight:5 }} /><strong>Your pro isn't dispatched until the deposit is paid.</strong> Paying is what books them in and sends them the job — until then the visit isn't locked. Nothing to worry about: we <strong>hold your money</strong> the whole time and only release it to the contractor once you've confirmed the work is done.
                                 </div>
-                                {contractBlocked && (
-                                  <div style={{ fontSize:".82rem", color:"var(--ff-warn)", marginBottom:".6rem", lineHeight:1.5 }}>
-                                    <Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />{contractCheckError ? "We couldn't verify the service agreement. Please refresh the page and try again." : "Please sign the service agreement above before paying for this job."}
-                                  </div>
-                                )}
+                                {contractGateNote()}
                                 <ConfirmAddress job={activeJob} highlight={pulseAnchor === ADDRESS_ANCHOR} onConfirmed={patchJobAddress} />
-                                <button style={s.primaryBtn} disabled={busyPay || contractBlocked || addressMissing(activeJob)} onClick={payForJob}>{busyPay ? "Opening checkout…" : activeJob.payment_status === "processing" ? "Start a new payment" : depositSplit(activeJob) ? "Pay $" + jobDueNow(activeJob).toFixed(2) + " deposit" : "Pay $" + jobTotal(activeJob).toFixed(2) + " (held until you confirm)"}</button>
+                                {!payBlockedByContract && (
+                                  <button style={s.primaryBtn} disabled={busyPay || contractBlocked || addressMissing(activeJob)} onClick={payForJob}>{busyPay ? "Opening checkout…" : activeJob.payment_status === "processing" ? "Start a new payment" : depositSplit(activeJob) ? "Pay $" + jobDueNow(activeJob).toFixed(2) + " deposit" : "Pay $" + jobTotal(activeJob).toFixed(2) + " (held until you confirm)"}</button>
+                                )}
                               </>
                             ) : null}
                           </>
@@ -4015,12 +4099,10 @@ export default function ClientDashboard() {
                                     <div style={{ fontSize:".82rem", color:"var(--ff-success)", marginBottom:".4rem", lineHeight:1.5 }}><Ic name="check-circle" size={13} style={{ marginRight:4 }} />Deposit of ${jobFunded(activeJob).toFixed(2)} already paid.</div>
                                     <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .8)", marginBottom:".6rem", lineHeight:1.5 }}>Your pro has finished, so the remaining <strong>${jobBalance(activeJob).toFixed(2)}</strong> is now due. It's <strong>held safely</strong> alongside your deposit — nothing reaches your contractor until you confirm the work below.</div>
                                     {autopayNote(activeJob, "shortly")}
-                                    {contractBlocked && (
-                                      <div style={{ fontSize:".82rem", color:"var(--ff-warn)", marginBottom:".6rem", lineHeight:1.5 }}>
-                                        <Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />{contractCheckError ? "We couldn't verify the service agreement. Please refresh the page and try again." : "Please sign the service agreement above before paying the balance."}
-                                      </div>
+                                    {contractGateNote()}
+                                    {!payBlockedByContract && (
+                                      <button style={s.primaryBtn} disabled={busyBalance || contractBlocked || !!activeJob.price_change_pending} onClick={payBalance}>{busyBalance ? "Opening checkout…" : "Pay remaining $" + jobBalance(activeJob).toFixed(2)}</button>
                                     )}
-                                    <button style={s.primaryBtn} disabled={busyBalance || contractBlocked || !!activeJob.price_change_pending} onClick={payBalance}>{busyBalance ? "Opening checkout…" : "Pay remaining $" + jobBalance(activeJob).toFixed(2)}</button>
                                   </div>
                                 ) : (
                                   <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .7)", marginBottom:".75rem" }}>Confirm the work is done and we'll release your held payment to the contractor. If you don't, it auto-confirms in a few days.</div>
@@ -4071,13 +4153,11 @@ export default function ClientDashboard() {
                                 {activeJob.payment_status === "processing" && (
                                   <div style={{ fontSize:".82rem", color:"var(--ff-warn)", marginBottom:".6rem", lineHeight:1.5 }}><Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />You have a checkout already open. If you've just paid, give it a moment and refresh. If you closed it without paying, start a new one below — <strong>don't pay in both</strong>.</div>
                                 )}
-                                {contractBlocked && (
-                                  <div style={{ fontSize:".82rem", color:"var(--ff-warn)", marginBottom:".6rem", lineHeight:1.5 }}>
-                                    <Ic name="alert-triangle" size={13} style={{ marginRight:4 }} />{contractCheckError ? "We couldn't verify the service agreement. Please refresh the page and try again." : "Please sign the service agreement above before paying for this job."}
-                                  </div>
-                                )}
+                                {contractGateNote()}
                                 <ConfirmAddress job={activeJob} highlight={pulseAnchor === ADDRESS_ANCHOR} onConfirmed={patchJobAddress} />
-                                <button style={s.primaryBtn} disabled={busyPay || contractBlocked || addressMissing(activeJob)} onClick={payForJob}>{busyPay ? "Opening checkout…" : activeJob.payment_status === "processing" ? "Start a new payment" : depositSplit(activeJob) ? "Pay $" + jobDueNow(activeJob).toFixed(2) + " deposit" : "Pay $" + jobTotal(activeJob).toFixed(2) + " now"}</button>
+                                {!payBlockedByContract && (
+                                  <button style={s.primaryBtn} disabled={busyPay || contractBlocked || addressMissing(activeJob)} onClick={payForJob}>{busyPay ? "Opening checkout…" : activeJob.payment_status === "processing" ? "Start a new payment" : depositSplit(activeJob) ? "Pay $" + jobDueNow(activeJob).toFixed(2) + " deposit" : "Pay $" + jobTotal(activeJob).toFixed(2) + " now"}</button>
+                                )}
                               </>
                             ) : (
                               <>

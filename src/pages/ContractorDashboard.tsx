@@ -2408,7 +2408,7 @@ export default function ContractorDashboard() {
           for `wide` here: that opt-out exists for Admin's list tabs, which
           render wide tables. */}
       <DashContent className={tabAnim}>
-        <ProfileCompletionModal role="contractor" profile={profile} contractor={contractor} onSetupPayouts={setupPayouts} />
+        <ProfileCompletionModal role="contractor" contractor={contractor} onSetupPayouts={setupPayouts} />
 
         {/* ── The three setup banners, GATED TO MY JOBS (2026-12-20) ──────────
             Payout setup, profile gaps and the contractor guide are three

@@ -1,52 +1,49 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation } from "wouter";
 import { ensureUiStyles } from "./ui/uiStyles";
+import { DASH_NAV_EVENT } from "@/lib/notificationRoutes";
 
-// Shows ONCE per browser if a user still has unfinished profile info.
-// Contractors: payouts (Stripe), licence & insurance, company name.
-// Clients: contact details. Always carries the escrow reassurance.
+// Shows ONCE per browser if a contractor still has unfinished profile info:
+// payouts (Stripe), licence & insurance, company name. Carries the escrow
+// reassurance, because the thing a contractor is really asking at this point is
+// when the money arrives.
+//
+// 2026-12-20: the CLIENT half was removed. It listed exactly two items — phone
+// and name — which is the same pair the inline "Complete your profile" banner
+// on the Requests tab already lists, with a button that works. Two surfaces
+// stating one fact is the clutter the owner reported; the banner is the one
+// that survives because it sits next to the work rather than in front of it.
 const SEEN_KEY = "ff_profile_complete_prompt_v1";
 
 type Item = { key: string; label: string; detail: string };
 
 export default function ProfileCompletionModal({
-  role, profile, contractor, onSetupPayouts,
+  role, contractor, onSetupPayouts,
 }: {
-  role: "client" | "contractor";
-  profile: any;
+  role: "contractor";
   contractor?: any;
   onSetupPayouts?: () => void;
 }) {
   ensureUiStyles();
-  const [, setLocation] = useLocation();
   const [open, setOpen] = useState(false);
 
-  // Only decide once the data we need has actually loaded.
-  const ready = role === "contractor" ? !!contractor : !!profile;
+  // Only decide once the data we need has actually loaded. A missing
+  // `contractors` row is "we don't know yet", never "nothing is missing".
+  const ready = !!contractor;
 
   const items = useMemo<Item[]>(() => {
     if (!ready) return [];
     const list: Item[] = [];
-    if (role === "contractor") {
-      if (!contractor?.stripe_payouts_enabled) {
-        list.push({ key: "payouts", label: "Set up your payouts", detail: "Connect your bank through Stripe so we can pay you the moment a job is confirmed done." });
-      }
-      if (!contractor?.has_liability_insurance || !contractor?.licensed) {
-        list.push({ key: "credentials", label: "Add your licence & insurance", detail: "Upload your trade licence (if your trade needs one) and proof of liability insurance so clients can hire you with confidence." });
-      }
-      if (!contractor?.company_name) {
-        list.push({ key: "company", label: "Add your business name", detail: "Your company name appears on your public profile and estimates." });
-      }
-    } else {
-      if (!profile?.phone) {
-        list.push({ key: "phone", label: "Add your phone number", detail: "So your contractor can reach you to coordinate the visit." });
-      }
-      if (!profile?.first_name || !profile?.last_name) {
-        list.push({ key: "name", label: "Complete your name", detail: "Helps your contractor know who they're working with." });
-      }
+    if (!contractor?.stripe_payouts_enabled) {
+      list.push({ key: "payouts", label: "Set up your payouts", detail: "Connect your bank through Stripe so we can pay you the moment a job is confirmed done." });
+    }
+    if (!contractor?.has_liability_insurance || !contractor?.licensed) {
+      list.push({ key: "credentials", label: "Add your licence & insurance", detail: "Upload your trade licence (if your trade needs one) and proof of liability insurance so clients can hire you with confidence." });
+    }
+    if (!contractor?.company_name) {
+      list.push({ key: "company", label: "Add your business name", detail: "Your company name appears on your public profile and estimates." });
     }
     return list;
-  }, [ready, role, contractor, profile]);
+  }, [ready, contractor]);
 
   useEffect(() => {
     if (!ready || items.length === 0) return;
@@ -58,23 +55,22 @@ export default function ProfileCompletionModal({
   if (!open) return null;
 
   const close = () => setOpen(false);
+  // ⚠️ This used to `setLocation("/contractor-dashboard")`, and the client half
+  // `setLocation("/client-dashboard")` — the path the person is ALREADY on,
+  // because this modal only ever renders from inside a dashboard. wouter no-ops
+  // on same-path navigation, so the only button on the screen closed the modal
+  // and did nothing at all, with nothing thrown and no way to tell from the
+  // outside that it had failed. The dashboards listen for DASH_NAV_EVENT
+  // exactly for this (see `applyDashNav` in both files) and both carry a
+  // "profile" tab, so the event lands on the tab that holds the missing fields.
   const primary = () => {
     close();
-    if (role === "contractor") {
-      if (!contractor?.stripe_payouts_enabled && onSetupPayouts) { onSetupPayouts(); return; }
-      setLocation("/contractor-dashboard");
-    } else {
-      setLocation("/client-dashboard");
-    }
+    if (role === "contractor" && !contractor?.stripe_payouts_enabled && onSetupPayouts) { onSetupPayouts(); return; }
+    window.dispatchEvent(new CustomEvent(DASH_NAV_EVENT, { detail: { tab: "profile" } }));
   };
-  const primaryLabel =
-    role === "contractor"
-      ? (!contractor?.stripe_payouts_enabled ? "Set up payouts" : "Finish my profile")
-      : "Update my details";
+  const primaryLabel = !contractor?.stripe_payouts_enabled ? "Set up payouts" : "Finish my profile";
 
-  const escrow = role === "contractor"
-    ? "Heads up: clients pay a deposit to book you and the balance when the work is done. Both are held securely by us and released to you in full once the job is confirmed complete — so everyone's protected."
-    : "Your money is safe: you pay a deposit to book, the rest when the work is finished, and we hold both securely — nothing reaches the contractor until the job is done and you've confirmed it.";
+  const escrow = "Heads up: clients pay a deposit to book you and the balance when the work is done. Both are held securely by us and released to you in full once the job is confirmed complete — so everyone's protected.";
 
   return (
     <div onClick={close} className="ffu-scrim">
@@ -90,9 +86,7 @@ export default function ProfileCompletionModal({
 
         <h3 style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.7rem", letterSpacing:".02em", margin:"0 0 .35rem", color:"var(--ff-text)" }}>Finish setting up your profile</h3>
         <p style={{ fontSize:".92rem", lineHeight:1.5, color:"rgba(var(--ff-muted), .85)", margin:"0 0 1.1rem" }}>
-          {role === "contractor"
-            ? "A couple of things still need your attention before you're fully ready to take jobs and get paid:"
-            : "Just a couple of details left so your jobs run smoothly:"}
+          A couple of things still need your attention before you're fully ready to take jobs and get paid:
         </p>
 
         <div style={{ display:"flex", flexDirection:"column", gap:".6rem", marginBottom:"1.1rem" }}>
@@ -107,7 +101,10 @@ export default function ProfileCompletionModal({
           ))}
         </div>
 
-        <div style={{ display:"flex", gap:".6rem", alignItems:"flex-start", padding:".8rem .9rem", background:"rgba(120,200,160,.08)", border:"1px solid rgba(120,200,160,.3)", borderRadius:"12px", marginBottom:"1.2rem" }}>
+        {/* The green here was two raw rgba literals, which render their dark
+            value on the light theme's off-white ground with nothing thrown.
+            --ff-success-rgb is the same green and follows the theme. */}
+        <div style={{ display:"flex", gap:".6rem", alignItems:"flex-start", padding:".8rem .9rem", background:"rgba(var(--ff-success-rgb), .08)", border:"1px solid rgba(var(--ff-success-rgb), .3)", borderRadius:"12px", marginBottom:"1.2rem" }}>
           <span aria-hidden style={{ flexShrink:0, fontSize:"1.1rem" }}>🛡️</span>
           <div style={{ fontSize:".84rem", lineHeight:1.5, color:"var(--ff-text)" }}>{escrow}</div>
         </div>
