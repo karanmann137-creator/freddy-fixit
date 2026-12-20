@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ensureUiStyles } from "./ui/uiStyles";
 import { DASH_NAV_EVENT } from "@/lib/notificationRoutes";
+import { credentialsOwed, credentialsLabel } from "@/pages/contractor/shared";
 
 // Shows ONCE per browser if a contractor still has unfinished profile info:
 // payouts (Stripe), licence & insurance, company name. Carries the escrow
@@ -36,8 +37,26 @@ export default function ProfileCompletionModal({
     if (!contractor?.stripe_payouts_enabled) {
       list.push({ key: "payouts", label: "Set up your payouts", detail: "Connect your bank through Stripe so we can pay you the moment a job is confirmed done." });
     }
-    if (!contractor?.has_liability_insurance || !contractor?.licensed) {
-      list.push({ key: "credentials", label: "Add your licence & insurance", detail: "Upload your trade licence (if your trade needs one) and proof of liability insurance so clients can hire you with confidence." });
+    // ⚠️ 2026-12-20: this read `!has_liability_insurance || !licensed` — an OR,
+    // demanding BOTH, while the dashboard's own `contractorGaps()` asked for
+    // either. Two predicates for one question, and this was the stricter of the
+    // two by accident. Worse, the detail text below already hedged "if your
+    // trade needs one" while the predicate demanded the licence unconditionally,
+    // so the modal told a handyman his licence was optional in the same sentence
+    // it refused to stop asking for it. `credentialsOwed()` in
+    // pages/contractor/shared.tsx is now the one answer and carries the full
+    // reasoning, including why `operates_alone` is NOT read here.
+    const owed = credentialsOwed(contractor);
+    if (owed.licence || owed.insurance) {
+      list.push({
+        key: "credentials",
+        label: "Add your " + credentialsLabel(owed),
+        detail: owed.licence && owed.insurance
+          ? "Your trade needs a provincial certificate. Upload it along with proof of liability insurance so clients can hire you with confidence."
+          : owed.licence
+          ? "Your trade needs a provincial certificate — upload it so clients can hire you with confidence."
+          : "Upload proof of liability insurance so clients can hire you with confidence.",
+      });
     }
     if (!contractor?.company_name) {
       list.push({ key: "company", label: "Add your business name", detail: "Your company name appears on your public profile and estimates." });

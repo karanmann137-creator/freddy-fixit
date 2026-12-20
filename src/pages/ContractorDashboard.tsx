@@ -2627,9 +2627,35 @@ export default function ContractorDashboard() {
             { key: "payment", label: STAGE_LABEL.payment, count: myJobs.filter(STAGE_MATCH.payment).length, color: TURN_MONEY,
               onClick: () => { setActiveTab("jobs"); setJobFilter(f => f === "payment" ? null : "payment"); } },
           ];
+
+          // ── A STAGE WITH NOTHING IN IT DOES NOT RENDER (2026-12-20) ───────
+          // Owner: "under the top banner there is a bunch of zeros, remove
+          // those until they are needed, only show if they are needed." All
+          // six chips rendered unconditionally, so a pro between jobs opened
+          // his dashboard to a row of six noughts — and the count even dimmed
+          // itself to `rgba(var(--ff-muted), .35)` when it was zero, which is
+          // precisely the greyed-out tile the standing rule forbids. A chip
+          // that filters to an empty list is a control that cannot succeed.
+          //
+          // ⚠️ This is the "not needed yet → hide" branch of the three-state
+          // rule, and it is only legal because a zero here is a KNOWN zero.
+          // `eJobs` (jobs) and `eOpen` (list_open_jobs) are both tested in the
+          // loader's five-read check, which sets `loadError` and returns
+          // before any of this renders — so "we could not tell" never reaches
+          // this code dressed as a nought. If a count is ever sourced from a
+          // read that is allowed to fail softly, it must NOT be hidden on
+          // zero; it earns a DeadEnd instead.
+          //
+          // ⚠️ The active filter is kept visible even at zero, deliberately.
+          // Finishing the last job in a stage you are filtered to would
+          // otherwise delete the only control that clears the filter, leaving
+          // an empty My Jobs list and no way out of it.
+          const shown = stages.filter(st => st.count > 0 || (jobFilter === st.key && activeTab === "jobs"));
+          if (!shown.length) return null;
+
           return (
             <div style={{ display:"flex", gap:".5rem", overflowX:"auto" as const, paddingBottom:".35rem", marginBottom:"1.25rem" }}>
-              {stages.map(st => {
+              {shown.map(st => {
                 const on = jobFilter === st.key && activeTab === "jobs";
                 return (
                   <button
@@ -2642,7 +2668,11 @@ export default function ContractorDashboard() {
                       borderTop: "3px solid " + st.color,
                     }}
                   >
-                    <div style={{ fontSize:"1.25rem", fontWeight:700, color: st.count > 0 ? "var(--ff-text)" : "rgba(var(--ff-muted), .35)", lineHeight:1.1 }}>{st.count}</div>
+                    {/* No dimmed-zero branch any more: a zero only survives the
+                        filter above when it IS the active filter, and dimming
+                        the chip the pro is currently standing on would read as
+                        "disabled" on the one chip that is doing something. */}
+                    <div style={{ fontSize:"1.25rem", fontWeight:700, color:"var(--ff-text)", lineHeight:1.1 }}>{st.count}</div>
                     <div style={{ fontSize:".68rem", color:"rgba(var(--ff-muted), .6)", marginTop: "var(--ff-s1)", lineHeight:1.25 }}>{st.label}</div>
                   </button>
                 );

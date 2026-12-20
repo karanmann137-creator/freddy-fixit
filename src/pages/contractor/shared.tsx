@@ -1,6 +1,7 @@
 // Module-level helpers shared by ContractorDashboard.tsx and its tab components.
 // Moved verbatim from src/pages/ContractorDashboard.tsx on 2026-11-12.
 import { type ServicePrice, money, TARGET_BID_DISCOUNT } from "@/lib/servicePricing";
+import { licenceRequired, insuranceRequired } from "@/lib/contractorTrades";
 import { Ic, type IconName } from "@/components/Ic";
 import { GAP_ANCHORS } from "@/components/ContractorProfileCompletion";
 import { type RowTone, type PillTone } from "@/components/ui";
@@ -73,12 +74,63 @@ export function historyIcon(status: string): IconName {
 // the profile editor each one lives so we can scroll the contractor straight to it.
 export type ProfileGap = { key: string; label: string; anchor: string };
 
+/**
+ * Which credentials this contractor's TRADE actually demands and that are still
+ * missing — the ONE answer, read by `contractorGaps()` below (and through it by
+ * the dashboard banner, its chips, the Get-set-up checklist and the profile
+ * tab's header) and by `ProfileCompletionModal`.
+ *
+ * ⚠️ 2026-12-20, from the owner: "i am getting a alert to complete my profile
+ * but i checked that i operate alone so i dont need insurance or a licence".
+ * Two separate faults were behind that, and only one of them is the one he
+ * named:
+ *
+ * 1. **`operates_alone` exempts WCB and NOTHING ELSE** — onboarding says so in
+ *    as many words ("Solo operators with no workers are exempt from WCB in
+ *    Alberta. You'll still need your licence (if your trade requires one) and
+ *    liability insurance"). It is not read here and must not be: a pro working
+ *    alone in a stranger's house is exactly the case liability insurance is for.
+ * 2. **Neither surface asked whether the trade needs the credential at all.**
+ *    `licenceRequired` / `insuranceRequired` have existed in
+ *    `lib/contractorTrades.ts` since the work-type vocabulary landed, and
+ *    onboarding already gates its document uploads on them — so a handyman is
+ *    told at signup "your work isn't a licensed trade, so a licence isn't
+ *    required" and then nagged by the dashboard for that licence forever, with
+ *    no action on earth that clears it. That is the unclearable nag, and it is
+ *    the real bug.
+ *
+ * The relaxation is EXACTLY and only "optional/recommended no longer reads as
+ * required". Both helpers answer TRUE for an unrecognised `work_type`, so an
+ * unknown trade still owes both — and a *missing* `work_type` is its own gap
+ * two lines below, so it is never silently waved through.
+ *
+ * These predicates feed NUDGES ONLY. Nothing here gates verification, payouts
+ * or the contract gate; `insurance_on_file` is what clients actually see, and
+ * `review-contractor` does the real checking against the uploaded certificate.
+ */
+export const credentialsOwed = (c: any): { licence: boolean; insurance: boolean } => ({
+  licence:   licenceRequired(c?.work_type)   && !c?.licensed,
+  insurance: insuranceRequired(c?.work_type) && !c?.has_liability_insurance,
+});
+
+/**
+ * The owed credentials as a phrase. One spelling, because the chip in the
+ * banner reads "Missing: <this>" and the modal reads "Add your <this>" — two
+ * hand-written label sets for one predicate is how a nag and the thing that
+ * clears it start naming different documents.
+ */
+export const credentialsLabel = (owed: { licence: boolean; insurance: boolean }): string =>
+  owed.licence && owed.insurance ? "licence and insurance"
+  : owed.licence ? "trade licence"
+  : "liability insurance";
+
 export const contractorGaps = (c: any): ProfileGap[] => {
   const g: ProfileGap[] = [];
+  const owed = credentialsOwed(c);
   if (!c?.photo_url)                                     g.push({ key: "photo",       label: "profile photo",          anchor: GAP_ANCHORS.photo });
   if (!(c?.service_area?.length))                        g.push({ key: "area",        label: "service area",           anchor: GAP_ANCHORS.area });
   if (!c?.work_type)                                     g.push({ key: "work_type",   label: "your trade",             anchor: GAP_ANCHORS.work_type });
-  if (!c?.has_liability_insurance && !c?.licensed)       g.push({ key: "credentials", label: "licence or insurance",   anchor: GAP_ANCHORS.credentials });
+  if (owed.licence || owed.insurance)                    g.push({ key: "credentials", label: credentialsLabel(owed),   anchor: GAP_ANCHORS.credentials });
   if (!(c?.doc_urls && Object.keys(c.doc_urls).length))  g.push({ key: "docs",        label: "verification documents", anchor: GAP_ANCHORS.docs });
   return g;
 };
