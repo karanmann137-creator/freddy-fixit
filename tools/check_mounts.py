@@ -144,6 +144,31 @@ INVARIANTS = {
         "state: clientTurn ?",
         '&& clientTurn) ? "turn" as const',
         'key: "bids", turn: true',
+        # 2026-12-19: the gate that puts the state band and the attention card on
+        # the Requests tab -- and ONLY the Requests tab. Two of the three are the
+        # band's gate and the card's gate, and those two must stay identical: the
+        # band renders attnRows[0] and the card renders .slice(1), so a tab that
+        # shows one without the other publishes a decapitated list. The third is
+        # the Requests tab body's own gate -- see the floor note at the bottom.
+        #
+        # It is needled for the direction that is INVISIBLE, which is not the one
+        # the owner reported. He caught the band appearing where it shouldn't
+        # ("the account tab still holds the top box"), and that direction is
+        # self-reporting -- it is wrong on screen, in front of him. The silent
+        # direction is the opposite: narrow or invert this test by one word and
+        # the band, the hero, the job switcher, the "+ NEW" chip and the top two
+        # attention rows all vanish from the ONE tab that is the dashboard's
+        # front door. Typecheck is clean, the build is clean, <Pass> and
+        # <JobSwitcher> are still mounted in the tree so their own needles still
+        # match, and the symptom is a client who opens their dashboard, sees a
+        # bare list, and has no route to post a second request.
+        #
+        # Deliberately the WHOLE expression including `&& (`, and MIN_COUNTS is
+        # 3 rather than 2 because there turned out to be a THIRD: the Requests
+        # tab body itself carries the same gate. Counting it is not sloppiness --
+        # it fails the same way and worse. All three are checked as one floor, so
+        # removing any single one refuses the tree.
+        '{activeTab === "requests" && (',
         # 2026-11-29: the ONLY surface that can run a milestone job, needled on
         # all three dashboards because each role owns a different step of the one
         # flow -- contractor proposes, client approves the plan then funds and
@@ -491,6 +516,12 @@ MIN_COUNTS = {
     ("src/pages/ClientDashboard.tsx", "<DeadEnd"): 2,
     # The rail copy and the search copy of the request switcher chip.
     ("src/pages/ClientDashboard.tsx", '&& clientTurn) ? "turn" as const'): 2,
+    # Three: the state band's gate, the attention card's gate, and the Requests
+    # tab body's own. The first two are halves of ONE list -- row 0 renders in
+    # the band, rows 1-2 in the card -- so a tab that shows one without the
+    # other publishes a decapitated list; the third is the request list itself.
+    # Between them they are the entire front door, and each one goes silently.
+    ("src/pages/ClientDashboard.tsx", '{activeTab === "requests" && ('): 3,
     ("src/pages/client/ClientHistoryTab.tsx", "{bookkeeping}"): 2,
 }
 

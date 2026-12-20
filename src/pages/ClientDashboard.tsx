@@ -65,7 +65,11 @@ import { peekReferralError } from "@/lib/referralCode";
 import { sendContractCopy, CONTRACT_COPY_FAILED } from "@/lib/contractCopy";
 import ConfirmDialog, { type ConfirmState } from "@/components/ConfirmDialog";
 import ProfileCompletionModal from "@/components/ProfileCompletionModal";
-import FreddyRewind from "@/components/FreddyRewind";
+// NO `FreddyRewind` IMPORT HERE ANY MORE (2026-12-19) — the client's year-in-
+// review was removed from this dashboard by owner instruction. See the Account
+// tab below for the reasoning. ⚠️ `src/components/FreddyRewind.tsx` IS STILL
+// LIVE: ContractorDashboard mounts it, so the file was deliberately not deleted
+// with the entry, and `tools/ship.py`'s deletion gate would have refused anyway.
 import { jobIsLive } from "@/lib/jobStage";
 import { DASH_NAV_EVENT, readDashNavFromUrl, clearDashNavFromUrl, type DashNavDetail } from "@/lib/notificationRoutes";
 import PriceGrade from "@/components/PriceGrade";
@@ -327,7 +331,9 @@ export default function ClientDashboard() {
   const [prosFailed, setProsFailed]   = useState(false);
   const [plansFailed, setPlansFailed] = useState(false);
   const [referral, setReferral]     = useState<any>(null);
-  const [rewindOpen, setRewindOpen] = useState(false);
+  // `rewindOpen` is gone (2026-12-19) — see the Account tab for why the client's
+  // year-in-review came off this dashboard. The contractor dashboard keeps its
+  // own copy of this state; this removal is client-side only.
   /**
    * Whether the read-only copy of the request (service/location/schedule grid,
    * job description, photo panel) is expanded.
@@ -2729,20 +2735,31 @@ export default function ClientDashboard() {
           "too much space between seeing the jobs they posted and the top".
           The column's padding is the whole gap now; don't re-add a margin
           here, add it there if it is ever genuinely too tight. */}
-      {/* ⚠️ NOT ON THE MESSAGES TAB (2026-12-19). The pass is the header of the
-          REQUESTS tab — a state line, a hero sentence about the active request,
-          the job switcher and the "+ NEW" chip. Published above an inbox it is
-          three screens of something else before the first conversation, and the
-          owner's ask for this tab was that it "feels native". A native inbox is
-          the list and nothing else.
+      {/* ⚠️ THE REQUESTS TAB ONLY — `=== "requests"`, NOT `!== "messages"`
+          (2026-12-19). The pass IS the Requests tab's header: a state line about
+          the active request, a hero sentence about it, the job switcher between
+          requests, and the "+ NEW" chip. Every one of those four is a statement
+          about the request list, so on any tab that is not the request list it
+          is a header belonging to somewhere else.
 
-          This hides CHROME on one tab, which is not the thing the hide-until-
+          It was first gated away from Messages alone, on the reasoning that a
+          native inbox is the list and nothing else. That was the right call and
+          the wrong SHAPE of condition: a blacklist of one left the band on
+          Account, My Pros, Recurring and History too, and the owner caught it on
+          Account — "the account tab still holds the top box that we recently
+          changed, that should stay in the requests tab." Someone who opened
+          Account to change their phone number was being told YOUR TURN about a
+          job, above a switcher for requests that tab does not show. **Gate
+          chrome to where it belongs, never away from where it obviously
+          doesn't** — the second form silently adopts every tab added later.
+
+          This hides CHROME on other tabs, which is not the thing the hide-until-
           needed rule forbids: it forbids hiding a TAB, or a control, when a read
           failed. Nothing here is unreachable — Requests is one tap away in the
           bottom bar and still carries every one of these controls. The JSX stays
           mounted in the tree either way, so the `check_mounts.py` needles on
           <Pass> and <JobSwitcher> still match. */}
-      {activeTab !== "messages" && (
+      {activeTab === "requests" && (
       <div style={{ maxWidth:"45.5rem", margin:"0 auto", padding:"0 clamp(1rem, 4vw, 1.5rem)", boxSizing:"border-box" as const }}>
       <div id={REQ_SWITCH_ANCHOR} style={{ borderRadius:"var(--ff-r4)", overflow:"hidden", boxShadow:"var(--ff-lift-3)", scrollMarginTop:"5.5rem" }}>
         <Pass>
@@ -2755,11 +2772,13 @@ export default function ClientDashboard() {
               and the row cost a whole `var(--ff-s5)` of margin above the one
               thing the client came to see — their list of requests.
 
-              The Rewind star moved to the Account tab, by owner instruction.
-              It is a year-in-review of finished jobs, i.e. the most occasional
-              control on the dashboard, and it was sitting in the most valuable
-              row of it. See the Account tab below for the mount; `rewindOpen`
-              and the <FreddyRewind> mount are unchanged.
+              The Rewind star came off this row by owner instruction, moved to
+              the Account tab, and was then removed from the client dashboard
+              altogether a few hours later. It is a year-in-review of finished
+              jobs — the most occasional control there was — and it was sitting
+              in the most valuable row of the screen. See the Account tab below
+              for the write-up; there is no `rewindOpen` state on this page any
+              more and no <FreddyRewind> mount.
 
               If a future standalone/mobile pass needs a header row back, the
               component is still there — import PassTop and give it a `lead`. */}
@@ -2886,7 +2905,6 @@ export default function ClientDashboard() {
           );
         })()}
         <ProfileCompletionModal role="client" profile={profile} />
-        {rewindOpen && <FreddyRewind mode="client" onClose={() => setRewindOpen(false)} />}
 
         {/* Stripe sends the client straight back here. Until this existed the four
             checkout functions redirected to `/client`, which is not a route, so
@@ -2961,15 +2979,19 @@ export default function ClientDashboard() {
             If you ever un-hoist the pass's button, both numbers change back
             together or the count silently shifts.
 
-            ⚠️ AND NOT ON THE MESSAGES TAB, for the same reason the pass isn't:
-            the top of a native inbox is the first conversation. One of these
-            rows is literally "you have unread messages", which above the list of
-            them is a sentence arguing with itself. Nothing is lost — the rows
-            are a view of job state, the Requests tab is one tap away in the
-            bottom bar, and the unread count still rides the Messages tab itself.
-            The <AttentionCard> element stays in the tree, so its needle in
-            tools/check_mounts.py still matches. */}
-        {activeTab !== "messages" && (
+            ⚠️ AND THE REQUESTS TAB ONLY, for the same reason the pass is
+            (2026-12-19) — KEEP THE TWO CONDITIONS IDENTICAL. These rows are
+            `attnRows` and so is the pass's headline; row 0 is up there and rows
+            1–2 are here, so a tab that shows one without the other publishes a
+            decapitated list. On Messages the top of a native inbox is the first
+            conversation, and one of these rows is literally "you have unread
+            messages", which above the list of them is a sentence arguing with
+            itself. On Account, My Pros, Recurring and History it is job state on
+            a screen about something else. Nothing is lost — the Requests tab is
+            one tap away in the bottom bar, and the unread count still rides the
+            Messages tab itself. The <AttentionCard> element stays in the tree,
+            so its needle in tools/check_mounts.py still matches. */}
+        {activeTab === "requests" && (
         <AttentionCard max={2}>
           {attnRows.slice(1).map(a => {
             const forever = PERMANENT_ATTN.has(a.key);
@@ -3022,33 +3044,36 @@ export default function ClientDashboard() {
           <>
             <ProfileBar role="client" />
 
-            {/* MY REWIND, moved off the pass on 2026-12-19 by owner instruction.
-                It is a year-in-review of jobs you've had done — the single most
-                occasional control on this dashboard — and it was taking up the
-                top-right of the header band, which is the most valuable row on
-                the screen.
+            {/* ⚠️ MY REWIND IS GONE FROM THE CLIENT DASHBOARD (2026-12-19), and
+                the reason is worth keeping because the thing that killed it was
+                a MOUNTING bug that a redesign would have papered over.
 
-                The visibility rule is UNCHANGED and is the hide-until-needed
-                rule in CLAUDE.md: on day one Rewind opens on an empty
-                retrospective, which is a worse first impression than not
-                offering it at all, so the row only exists once there is
-                something to look back on. `requests` is already loaded for this
-                tab, so there is no read here that could fail and no
-                could-not-tell branch to render. */}
-            {requests.some(r => r.status === "completed") && (
-              <Group label="LOOK BACK">
-                <Sheet>
-                  <Row
-                    icon="star"
-                    tone="warn"
-                    title="My Rewind"
-                    sub="Your year in jobs — what you had done, and what it came to."
-                    chevron
-                    onClick={() => setRewindOpen(true)}
-                  />
-                </Sheet>
-              </Group>
-            )}
+                It moved here off the pass earlier the same day. The owner then
+                reported: "my rewind just fades out most of the page and u have
+                to scroll all the way down to see the rewind, it should pop to
+                that area, honestly might as well remove it and save it for a
+                year end review we send out near new years."
+
+                That first sentence is a real defect — <FreddyRewind> renders a
+                full-bleed overlay with its own scrim, and opening it from a row
+                part-way down a long Account tab left the page scrolled where it
+                was, so the scrim dimmed everything and the content sat below the
+                fold. Fixing it would have been a scroll-lock and a scroll-to-
+                top. We are not fixing it, because the owner's second sentence
+                answers a better question: a year-in-review is a once-a-year
+                thing, and a once-a-year thing does not earn a permanent row on
+                a dashboard somebody opens to deal with a leaking tap. **It
+                becomes an email near New Year's instead** — a channel that
+                arrives when it is relevant and costs nothing the other 51 weeks.
+                That is the hide-until-needed rule taken to its conclusion: the
+                most honest form of "only when they need it" is sometimes not a
+                hidden control but no control.
+
+                ⚠️ `src/components/FreddyRewind.tsx` SURVIVES — ContractorDashboard
+                still mounts it (`mode="contractor"`), so this removal is the
+                client entry only, not the feature. Do not delete the file; the
+                `mode` prop is what the email build should read for the client
+                copy when it is written. */}
 
             <SettingsPanel role="client" />
           </>

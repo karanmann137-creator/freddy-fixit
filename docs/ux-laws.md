@@ -278,6 +278,36 @@ route to a feature. A tab that vanishes because its list is empty is not tidy, i
 end with no door — *"a form that is correct, granted and gated correctly can still be
 unreachable, and nothing reports it."* Empty states belong inside a tab, not instead of it.
 
+### Two corollaries the client dashboard paid for the same day (2026-12-19)
+
+**Gate chrome to where it BELONGS, never away from where it obviously doesn't.** The state
+band and the attention card were first gated `activeTab !== "messages"`, on the correct
+reasoning that a native inbox is the list and nothing else. The reasoning was right and the
+*shape of the condition* was wrong: a blacklist of one left the band on Account, My Pros,
+Recurring and History too, and the owner caught it on Account — *"the account tab still holds
+the top box that we recently changed, that should stay in the requests tab."* Someone opening
+Account to change their phone number was being told `YOUR TURN` about a job, above a switcher
+for requests that tab does not show. Both are now `activeTab === "requests"`, and the two
+conditions must stay identical: the pass renders `attnRows[0]` and the card renders
+`.slice(1)`, so a tab that shows one without the other publishes a decapitated list. **An
+exclusion list silently adopts every tab added after it; an inclusion list makes the author of
+the next tab decide.**
+
+**A once-a-year control is a CHANNEL, not a hidden control.** Freddy Rewind — the client's
+year-in-review — moved off the band to the Account tab that morning and was removed outright
+that afternoon: *"my rewind just fades out most of the page and u have to scroll all the way
+down to see the rewind, it should pop to that area, honestly might as well remove it and save
+it for a year end review we send out near new years."* The first half is a real defect (a
+full-bleed overlay opened from a row part-way down a long tab leaves the page scrolled where
+it was, so the scrim dims everything and the content sits below the fold — the fix is a
+scroll-lock plus scroll-to-top, and it applies to any overlay opened from a long list). The
+second half is the better answer, and it is this rule taken to its conclusion: **the most
+honest form of "only when they need it" is sometimes not a hidden control but no control.** A
+retrospective is relevant one week in fifty-two; email arrives on the week it is relevant and
+costs nothing the other fifty-one. `src/components/FreddyRewind.tsx` survives unchanged
+because ContractorDashboard still mounts it, and `get_client_rewind()` survives with no UI
+reader — the email build is its next caller.
+
 ## Miller's Law and Serial Position — one mechanism, two laws
 
 `<AttentionCard max={3}>` on the client side (`ClientDashboard.tsx:2187`) and `max={4}` on the
