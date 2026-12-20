@@ -1894,7 +1894,29 @@ export default function ContractorDashboard() {
   // enough to set in Bebas at display size, and `text` is a full sentence. The
   // two are deliberately not derived from each other — `hero` names the move,
   // `text` explains it, and a truncated sentence would do neither.
-  const attn: { key: string; icon: IconName; tone: RowTone; hero: string; text: string; cta: string; onClick: () => void; danger?: boolean }[] = [];
+  // ⚠️ `turn` AND `who` ARE WHAT MAKE THE BAND HONEST (2026-12-19). Mirrors the
+  // client side, which got this the same day after the owner read "OUT TO PROS"
+  // on a screen whose only move was his own. The contractor had the identical
+  // bug pointing the other way: the Pass hardcoded "YOUR TURN" for ANY
+  // attention row, so an outstanding client balance — the one row a pro cannot
+  // act on — announced itself as the pro's move and sent them looking for a
+  // button that does not exist.
+  //
+  // `turn` is "this is the PRO's move", and twelve of the fourteen rows are.
+  // `bal-` is the single exception, and `who` names the person it is actually
+  // waiting on, because "WAITING ON" with nobody named is worse than the wrong
+  // name — it reads as the platform stalling.
+  //
+  // `turn` also makes a row UNDISMISSABLE (see `live` below): every turn row
+  // here gates money, and an × that buries a money gate until the next page
+  // load is a control whose only effect is to cost the pro a payout.
+  //
+  // `hero` is the ONLY field the Pass renders at display size, and it is
+  // SENTENCE CASE as of this ship. It used to be ALL CAPS, which was wrong
+  // twice over: `<Row title>` renders as a plain `<b>` and `.ffu-hero` is DM
+  // Sans, so neither surface was ever setting it in Bebas — the caps were just
+  // shouting, in two places, in a typeface that doesn't want them.
+  const attn: { key: string; icon: IconName; tone: RowTone; hero: string; text: string; cta: string; onClick: () => void; danger?: boolean; turn?: boolean; who?: string }[] = [];
 
   // ── Won work with nowhere to be paid ─────────────────────────────────────
   // Bidding is deliberately open to pros who haven't connected Stripe — gating
@@ -1924,8 +1946,8 @@ export default function ContractorDashboard() {
   const payoutLockCtx = { viewer: "contractor" as const, payoutsEnabled: !!contractor.stripe_payouts_enabled };
   if (payoutLocked) {
     attn.push({
-      key: "payout-lock", icon: "alert-triangle" as const, tone: "warn" as const, danger: true,
-      hero: "CONNECT YOUR PAYOUTS TO CONTINUE",
+      key: "payout-lock", icon: "alert-triangle" as const, tone: "warn" as const, danger: true, turn: true,
+      hero: "Connect your payouts to continue",
       text: liveWonJobs.length === 1
         ? "You won “" + (liveWonJobs[0].request?.service_needed ?? "a job") + "”, but your client can't be charged and messaging is locked until you connect a bank account. It takes about two minutes."
         : "You've won " + liveWonJobs.length + " jobs, but your clients can't be charged and messaging is locked until you connect a bank account. It takes about two minutes.",
@@ -1938,7 +1960,7 @@ export default function ContractorDashboard() {
     const d = disputes[job.id];
     const svc = job.request?.service_needed ?? "a job";
     if (d && d.status === "open" && !d.contractor_responded_at) {
-      attn.push({ key: "claim-" + job.id, icon: "alert-triangle" as const, tone: "warn" as const, hero: "A CLAIM NEEDS YOUR REPLY", text: "A client filed a claim on “" + svc + "” — your payout is paused until you respond.", cta: "Respond now", onClick: () => focusJobAnchor(job, A_CLAIM), danger: true });
+      attn.push({ key: "claim-" + job.id, icon: "alert-triangle" as const, tone: "warn" as const, turn: true, hero: "A claim needs your reply", text: "A client filed a claim on “" + svc + "” — your payout is paused until you respond.", cta: "Respond now", onClick: () => focusJobAnchor(job, A_CLAIM), danger: true });
     // Gated on the live stages, exactly like the panel this row scrolls
     // to. Neither flag is ever cleared, so ungated the row — and its
     // dead "Review new time" button, since A_RESCHED only renders on
@@ -1946,28 +1968,33 @@ export default function ContractorDashboard() {
     // burning one of only four attention slots.
     } else if (job.client_rescheduled_at && !job.reschedule_accepted_at
                && ["assigned","scheduled","in_progress"].includes(job.status)) {
-      attn.push({ key: "resched-" + job.id, icon: "calendar" as const, tone: "accent" as const, hero: "YOUR CLIENT MOVED THE TIME", text: (job.client?.first_name || "Your client") + " changed the time on “" + svc + "”.", cta: "Review new time", onClick: () => focusJobAnchor(job, A_RESCHED) });
+      attn.push({ key: "resched-" + job.id, icon: "calendar" as const, tone: "accent" as const, turn: true, hero: "Your client moved the time", text: (job.client?.first_name || "Your client") + " changed the time on “" + svc + "”.", cta: "Review new time", onClick: () => focusJobAnchor(job, A_RESCHED) });
     } else if (job.status === "assigned" && job.walkthrough_approved_at && !job.walkthrough_done_at) {
-      attn.push({ key: "wt-" + job.id, icon: "check-circle" as const, tone: "accent" as const, hero: "MARK THE WALKTHROUGH DONE", text: "Walkthrough confirmed for “" + svc + "”" + (job.walkthrough_at ? " — " + new Date(job.walkthrough_at).toLocaleString() : "") + ". After the visit, mark it done and send your estimate.", cta: "Mark walkthrough done", onClick: () => focusJobAnchor(job, A_WALK) });
+      attn.push({ key: "wt-" + job.id, icon: "check-circle" as const, tone: "accent" as const, turn: true, hero: "Mark the walkthrough done", text: "Walkthrough confirmed for “" + svc + "”" + (job.walkthrough_at ? " — " + new Date(job.walkthrough_at).toLocaleString() : "") + ". After the visit, mark it done and send your estimate.", cta: "Mark walkthrough done", onClick: () => focusJobAnchor(job, A_WALK) });
     } else if (job.status === "assigned" && job.walkthrough_done_at && !job.schedule_proposed_at) {
       // The walkthrough block only says "done"; the thing they came to do
       // is the propose form, so send them there rather than to the notice.
-      attn.push({ key: "wtdone-" + job.id, icon: "dollar" as const, tone: "accent" as const, hero: "SEND YOUR ESTIMATE", text: "You finished the walkthrough on “" + svc + "” — the client is waiting for your estimate.", cta: "Send estimate", onClick: () => focusJobAnchor(job, A_PROPOSE) });
+      attn.push({ key: "wtdone-" + job.id, icon: "dollar" as const, tone: "accent" as const, turn: true, hero: "Send your estimate", text: "You finished the walkthrough on “" + svc + "” — the client is waiting for your estimate.", cta: "Send estimate", onClick: () => focusJobAnchor(job, A_PROPOSE) });
     } else if (job.status === "assigned" && job.slot_released_at && !job.schedule_proposed_at) {
-      attn.push({ key: "slot-" + job.id, icon: "calendar" as const, tone: "warn" as const, hero: "PROPOSE A NEW TIME", text: "The booked time on “" + svc + "” was released — it wasn't signed and paid in time. You still have the job; propose a new time.", cta: "Propose new time", onClick: () => focusJobAnchor(job, A_PROPOSE) });
+      attn.push({ key: "slot-" + job.id, icon: "calendar" as const, tone: "warn" as const, turn: true, hero: "Propose a new time", text: "The booked time on “" + svc + "” was released — it wasn't signed and paid in time. You still have the job; propose a new time.", cta: "Propose new time", onClick: () => focusJobAnchor(job, A_PROPOSE) });
     } else if (job.status === "assigned" && !job.schedule_proposed_at && !job.walkthrough_proposed_at) {
-      attn.push({ key: "propose-" + job.id, icon: "dollar" as const, tone: "accent" as const, hero: "SEND YOUR TIME AND PRICE", text: "“" + svc + "” is waiting for your time and price.", cta: "Propose now", onClick: () => focusJobAnchor(job, A_PROPOSE) });
+      attn.push({ key: "propose-" + job.id, icon: "dollar" as const, tone: "accent" as const, turn: true, hero: "Send your time and price", text: "“" + svc + "” is waiting for your time and price.", cta: "Propose now", onClick: () => focusJobAnchor(job, A_PROPOSE) });
     } else if (job.status === "scheduled" && job.scheduled_at) {
       const dt = new Date(job.scheduled_at).getTime() - Date.now();
       // Booked within the day: the move is directions + "I'm on my way",
       // so land on that pair rather than the top of the card.
-      if (dt > 0 && dt < 24 * 3600 * 1000) attn.push({ key: "soon-" + job.id, icon: "calendar" as const, tone: "accent" as const, hero: "YOU'RE ON SITE SOON", text: "“" + svc + "” is booked for " + new Date(job.scheduled_at).toLocaleString() + ".", cta: "Get ready", onClick: () => focusJobAnchor(job, A_ONWAY) });
+      if (dt > 0 && dt < 24 * 3600 * 1000) attn.push({ key: "soon-" + job.id, icon: "calendar" as const, tone: "accent" as const, turn: true, hero: "You're on site soon", text: "“" + svc + "” is booked for " + new Date(job.scheduled_at).toLocaleString() + ".", cta: "Get ready", onClick: () => focusJobAnchor(job, A_ONWAY) });
     }
     // Work is done and only the deposit is in: the outstanding balance is
     // the single thing blocking this pro's payout, and nothing else on
     // their dashboard would tell them so.
+    // ⚠️ THE ONE ROW ON THIS PAGE THAT IS NOT THE PRO'S MOVE. Only the client
+    // can pay the balance; there is no control anywhere on this dashboard that
+    // clears it, which is exactly why it must not be labelled "YOUR TURN". It
+    // still earns a row — nothing else would tell a pro why a finished job
+    // hasn't paid out — so it carries `who` and the band names the client.
     if (job.status === "pending_confirmation" && awaitingBalance(job)) {
-      attn.push({ key: "bal-" + job.id, icon: "dollar" as const, tone: "accent" as const, hero: "THE BALANCE ISN'T IN YET", text: "“" + svc + "” is finished but the client still owes $" + jobBalanceDue(job).toFixed(2) + " — your payout is released once they pay and confirm.", cta: "See what's owed", onClick: () => focusJobAnchor(job, A_BALANCE) });
+      attn.push({ key: "bal-" + job.id, icon: "dollar" as const, tone: "accent" as const, who: job.client?.first_name || "the client", hero: "The balance isn't in yet", text: "“" + svc + "” is finished but the client still owes $" + jobBalanceDue(job).toFixed(2) + " — your payout is released once they pay and confirm.", cta: "See what's owed", onClick: () => focusJobAnchor(job, A_BALANCE) });
     }
     // No signed agreement = the client physically cannot pay, so this
     // outranks everything else on a live job. Only prompt when it's the
@@ -1979,24 +2006,24 @@ export default function ContractorDashboard() {
     // that CAN clear the block.
     if (!contractsFailed && !payoutLocked && jobIsLive(job)
         && !["signed", "sent"].includes(contracts[job.id] ?? "")) {
-      attn.push({ key: "contract-" + job.id, icon: "file" as const, tone: "accent" as const, hero: "SEND THE AGREEMENT", text: "“" + svc + "” needs a signed service agreement — your client can't pay until you send it.", cta: "Send agreement", onClick: () => focusContractJob(job) });
+      attn.push({ key: "contract-" + job.id, icon: "file" as const, tone: "accent" as const, turn: true, hero: "Send the agreement", text: "“" + svc + "” needs a signed service agreement — your client can't pay until you send it.", cta: "Send agreement", onClick: () => focusContractJob(job) });
     }
     // Photos are what unlock payment, so chase them once work is under way.
     if (job.status === "in_progress" || (job.status === "scheduled" && job.on_my_way_at)) {
       const miss = photosMissing(job);
-      if (miss.length) attn.push({ key: "photo-" + job.id, icon: "camera" as const, tone: "warn" as const, hero: "ADD THE REQUIRED PHOTOS", text: "“" + svc + "” still needs " + miss.join(" and ") + " — you can't mark it complete without them.", cta: "Add photos", onClick: () => focusJobAnchor(job, A_PHOTOS) });
+      if (miss.length) attn.push({ key: "photo-" + job.id, icon: "camera" as const, tone: "warn" as const, turn: true, hero: "Add the required photos", text: "“" + svc + "” still needs " + miss.join(" and ") + " — you can't mark it complete without them.", cta: "Add photos", onClick: () => focusJobAnchor(job, A_PHOTOS) });
     }
   }
   const reserved = availableJobs.filter((r: any) => r.is_preferred);
   if (reserved.length > 0) {
-    attn.push({ key: "reserved", icon: "user-check" as const, tone: "accent" as const, hero: "A CLIENT ASKED FOR YOU", text: reserved.length === 1 ? "A client requested you — “" + reserved[0].service_needed + "” is reserved for you for 48h." : reserved.length + " clients requested you — jobs are reserved for you for 48h.", cta: "See jobs", onClick: () => { setActiveTab("available"); window.scrollTo({ top: 0, behavior: "smooth" }); } });
+    attn.push({ key: "reserved", icon: "user-check" as const, tone: "accent" as const, turn: true, hero: "A client asked for you", text: reserved.length === 1 ? "A client requested you — “" + reserved[0].service_needed + "” is reserved for you for 48h." : reserved.length + " clients requested you — jobs are reserved for you for 48h.", cta: "See jobs", onClick: () => { setActiveTab("available"); window.scrollTo({ top: 0, behavior: "smooth" }); } });
   }
   // ── Conversational rows last (see the ordering note above) ──────────
   for (const job of chatTimeJobs) {
     // Stays put after "Decide later" so a suggested time can't be lost.
     attn.push({
-      key: "chattime-" + job.id, icon: "clock" as const, tone: "neutral" as const,
-      hero: "A TIME WAS SUGGESTED",
+      key: "chattime-" + job.id, icon: "clock" as const, tone: "neutral" as const, turn: true,
+      hero: "A time was suggested",
       text: (job.client?.first_name || "Your client") + " suggested " + formatWhen(job.chat_time_at) + " for “" + (job.request?.service_needed ?? "a job") + "”.",
       cta: "Accept or change",
       onClick: () => setTimeDismissed(prev => { const n = new Set(prev); n.delete(job.id); return n; }),
@@ -2010,8 +2037,8 @@ export default function ContractorDashboard() {
   // and it used to raise no row at all.
   for (const c of inboxRows.filter(c => c.unread > 0).slice(0, 3)) {
     attn.push({
-      key: "msg-" + conversationKey(c), icon: "message-square" as const, tone: "neutral" as const,
-      hero: c.unread === 1 ? "YOU HAVE AN UNREAD MESSAGE" : "YOU HAVE UNREAD MESSAGES",
+      key: "msg-" + conversationKey(c), icon: "message-square" as const, tone: "neutral" as const, turn: true,
+      hero: c.unread === 1 ? "You have an unread message" : "You have unread messages",
       text: partyName(c) + " sent you " + (c.unread === 1 ? "a message" : c.unread + " messages")
         + (c.kind === "bid"
             ? " about “" + (c.service_needed ?? "a job") + "” — they haven't picked anyone yet."
@@ -2021,14 +2048,57 @@ export default function ContractorDashboard() {
     });
   }
   // Filter BEFORE the slice, or an × would remove a row and reveal
-  // nothing — only the first four ever render.
+  // nothing — only four ever surface (the band's one plus three in the card).
+  //
+  // ⚠️ A TURN ROW CANNOT BE HIDDEN, and that is a deliberate removal of a
+  // control rather than an oversight (2026-12-19, mirroring the client side).
+  // Every turn row on this page gates money — a claim, an unsent agreement,
+  // missing photos, payouts not connected — so the × on one of them did nothing
+  // except delay the pro's own payment until the next page load, with no record
+  // anywhere that they had hidden it. The × therefore renders only on a
+  // non-turn row, per "a control that can never usefully succeed is worse than
+  // no control": today that is `bal-` alone, which is genuinely someone else's
+  // move and so is genuinely fair to set aside.
+  //
+  // Turn rows are hoisted to the FRONT, order preserved within each group, so
+  // the row the Pass promotes to the band is always one the pro can act on when
+  // any such row exists. Without it a single outstanding balance would take the
+  // band and push a live claim down the page.
   const attnRowKey = (k: string) => "attn:contractor:" + k;
-  const shownAttn = attn.filter(a => !hiddenNow.has(attnRowKey(a.key)));
+  const shownAttn = (() => {
+    const live = attn.filter(a => a.turn || !hiddenNow.has(attnRowKey(a.key)));
+    return [...live.filter(a => a.turn), ...live.filter(a => !a.turn)];
+  })();
+  const proTurn = shownAttn.some(a => a.turn);
 
   // ── The Pass ──────────────────────────────────────────────────────────────
   // One sentence, at the top, answering "is this on me or on them?" before
   // anything scrolls. Mirrors ClientDashboard's `pass` exactly in shape so the
   // two dashboards can never drift into saying the same state two ways.
+  //
+  // ⚠️ THE LABEL ANSWERS ONE QUESTION AND THE BAND IS TWO LINES (2026-12-19).
+  // Owner, of the client side the same day: "that box at the top doesnt need
+  // that much text" — and before that, "it says out to pros when its me who
+  // needs to pick a pro". Both applied here verbatim, so the labels are the
+  // same three shapes and a pro learns the whole vocabulary in a glance:
+  //      YOUR TURN            — something is on them. The only orange.
+  //      WAITING ON <who>     — it is on somebody else, and we name who.
+  //      NOTHING NEEDS YOU / NOTHING OPEN — settled; nobody is waiting.
+  // The old set was seven strings — YOUR TURN, UNDER REVIEW, ACCOUNT INACTIVE,
+  // ONE STEP LEFT, NEXT UP, ALL CAUGHT UP, NOTHING ON THE GO — of which four
+  // were different flavours of "waiting" and one ("ONE STEP LEFT") was a turn
+  // row wearing a different hat. The reader had to work out whose court the
+  // ball was in from the phrasing of each one.
+  //
+  // `sub` now survives on the FIRST branch only, carrying the promoted row's
+  // own sentence, and is gone from every branch below — those heroes absorbed
+  // whatever their `sub` was load-bearing for. The band under this comment is
+  // label + one line + the numbers, and nothing else.
+  //
+  // ⚠️ `label` NO LONGER HARDCODES "YOUR TURN" FOR AN ATTENTION ROW. It reads
+  // `proTurn`, so an outstanding client balance — the one row a pro cannot act
+  // on — now says WAITING ON <CLIENT> rather than sending them to hunt for a
+  // button that does not exist.
   //
   // Branch order is severity, not chronology, and it is deliberate:
   //   1. an attention row — something is on this pro RIGHT NOW
@@ -2058,38 +2128,36 @@ export default function ContractorDashboard() {
       { label: "This week", value: "$" + Number(earn?.this_week ?? 0).toFixed(0) },
     ];
     if (shownAttn.length > 0) {
-      const extra = shownAttn.length - 1;
       return {
-        state: "turn" as const,
-        label: "YOUR TURN",
+        state: proTurn ? ("turn" as State) : ("wait" as State),
+        label: proTurn ? "YOUR TURN" : "WAITING ON " + String(shownAttn[0].who ?? "the client").toUpperCase(),
         hero: shownAttn[0].hero,
-        sub: extra > 0 ? extra + " more thing" + (extra === 1 ? "" : "s") + " needs you below." : shownAttn[0].text,
+        sub: shownAttn[0].text,
         meta,
       };
     }
     if (contractor.status === "pending") {
-      return { state: "wait" as const, label: "UNDER REVIEW", hero: "WE'RE CHECKING YOUR PROFILE",
-               sub: "We'll email you the moment you're approved — nothing else is needed from you.", meta: [] };
+      return { state: "wait" as const, label: "WAITING ON US", hero: "We're checking your profile — we'll email you the moment you're approved.", meta: [] };
     }
     if (contractor.status !== "active") {
-      return { state: "wait" as const, label: "ACCOUNT INACTIVE", hero: "YOUR ACCOUNT ISN'T ACTIVE",
-               sub: "Get in touch and we'll sort it out.", meta: [] };
+      return { state: "wait" as const, label: "WAITING ON US", hero: "Your account isn't active — get in touch and we'll sort it out.", meta: [] };
     }
     if (!contractor.stripe_payouts_enabled) {
-      return { state: "turn" as const, label: "ONE STEP LEFT", hero: "CONNECT YOUR PAYOUTS",
-               sub: "Until a bank account is connected we can't pay you — and clients can't be charged for your jobs.", meta };
+      return { state: "turn" as const, label: "YOUR TURN", hero: "Connect your payouts — until a bank account is on file we can't pay you, and clients can't be charged for your jobs.", meta };
     }
     if (nextBooked) {
-      return { state: "wait" as const, label: "NEXT UP", hero: formatWhen(nextBooked.scheduled_at).toUpperCase(),
-               sub: (nextBooked.request?.service_needed ?? "A job") + (nextBooked.client?.first_name ? " for " + nextBooked.client.first_name : ""), meta };
+      return { state: "ok" as const, label: "NOTHING NEEDS YOU",
+               hero: formatWhen(nextBooked.scheduled_at) + " — " + (nextBooked.request?.service_needed ?? "a job") + (nextBooked.client?.first_name ? " for " + nextBooked.client.first_name : ""),
+               meta };
     }
     if (liveJobs.length > 0) {
-      return { state: "ok" as const, label: "ALL CAUGHT UP", hero: "NOTHING NEEDS YOU",
-               sub: liveJobs.length + " job" + (liveJobs.length === 1 ? "" : "s") + " on the go — we'll tell you the moment one needs a move.", meta };
+      return { state: "ok" as const, label: "NOTHING NEEDS YOU", hero: "We'll tell you the moment one of your jobs needs a move.", meta };
     }
-    return { state: "ok" as const, label: "NOTHING ON THE GO", hero: "READY FOR WORK",
-             sub: availableJobs.length > 0 ? availableJobs.length + " job" + (availableJobs.length === 1 ? "" : "s") + " posted near you right now." : "We'll notify you the moment a job lands in your trades.",
-             meta };
+    return { state: "ok" as const, label: "NOTHING OPEN",
+             hero: availableJobs.length > 0
+               ? availableJobs.length + " job" + (availableJobs.length === 1 ? "" : "s") + " posted near you right now — take a look."
+               : "We'll notify you the moment a job lands in your trades.",
+             meta: [] };
   })();
 
   return (
@@ -2188,6 +2256,36 @@ export default function ContractorDashboard() {
           <StateLine state={pass.state} pulse={pass.state === "turn"}>{pass.label}</StateLine>
           <Hero>{pass.hero}</Hero>
           {pass.sub && <HeroSub>{pass.sub}</HeroSub>}
+          {/* ⚠️ ROW 0 IS OWNED BY THE BAND, NOT BY THE CARD (2026-12-19).
+              Before this, the Pass rendered `shownAttn[0].hero` and
+              <AttentionCard> below rendered the SAME row again with
+              `title={a.hero}` — the identical string twice, about 200px apart,
+              with the only button on the lower copy. That is the "alot of
+              repeating information" the owner named, and it also meant the
+              headline at the top of the page was the one thing on it you
+              couldn't act on.
+
+              So the band carries the move and the card starts at row 1 (see
+              `shownAttn.slice(1)`). The × appears only on a non-turn row, per
+              the `shownAttn` docblock — a turn row cannot be hidden at all, so
+              rendering its × would be a control with no effect. */}
+          {shownAttn.length > 0 && (
+            <div style={{ display:"flex", alignItems:"center", gap:"var(--ff-s2)", flexWrap:"wrap" as const, marginTop:"var(--ff-s4)" }}>
+              <Button variant={shownAttn[0].danger ? "danger" : "primary"} onClick={shownAttn[0].onClick}>{shownAttn[0].cta}</Button>
+              {!shownAttn[0].turn && (
+                <DismissX
+                  onClick={() => setHiddenNow(prev => new Set(prev).add(attnRowKey(shownAttn[0].key)))}
+                  label="Hide for now"
+                  title="Hide until next time you open the dashboard"
+                />
+              )}
+              {shownAttn.length > 1 && (
+                <span style={{ fontFamily:"'DM Sans',sans-serif", fontSize:".82rem", color:"rgba(var(--ff-muted), .75)" }}>
+                  {(shownAttn.length - 1) + " more below"}
+                </span>
+              )}
+            </div>
+          )}
           {pass.meta.length > 0 && (
             <PassMeta>
               {pass.meta.map(m => <PassMetaItem key={m.label} label={m.label} value={m.value} accent={m.accent} />)}
@@ -2422,10 +2520,16 @@ export default function ContractorDashboard() {
             hoist. <AttentionCard> caps the render and returns null on an empty
             list, so there is no length check here.
 
-            ⚠️ `max={4}`, not the component's default 3. The contractor side has
-            always shown four and the extra slot is load-bearing: a pro can
-            legitimately have a claim, an unsent agreement, missing photos and
-            an unpaid balance at the same moment, and all four gate money.
+            ⚠️ `max={3}`, not the component's default — AND NOT THE 4 IT WAS.
+            The contractor side has always surfaced four at once and the extra
+            slot is load-bearing: a pro can legitimately have a claim, an unsent
+            agreement, missing photos and an unpaid balance at the same moment,
+            and all four gate money. That total is unchanged — the Pass now
+            renders row 0 (see `.slice(1)` below and the band's own docblock),
+            so it is the band's one plus three here. **If you ever un-hoist the
+            band's button, `max` and the slice change back together or the count
+            silently shifts.** Same pairing as the client side, which went 3 → 2
+            on the same day for the same reason.
 
             Each row is DELIBERATELY not interactive as a whole, exactly as on
             the client side: a <button> cannot contain a <button>, and two
@@ -2436,8 +2540,8 @@ export default function ContractorDashboard() {
             `danger` keeps its own treatment rather than becoming a tone: the
             claim row's button is the only destructive-adjacent control in the
             card, and <Row>'s tones colour the ICON, not the button. */}
-        <AttentionCard max={4}>
-          {shownAttn.map(a => (
+        <AttentionCard max={3}>
+          {shownAttn.slice(1).map(a => (
             <Row
               key={a.key}
               icon={a.icon}
@@ -2449,12 +2553,17 @@ export default function ContractorDashboard() {
                   <Button variant={a.danger ? "danger" : "primary"} onClick={a.onClick}>{a.cta}</Button>
                   {/* Hide for now only — see the hiddenNow docblock. Every row
                       here is either a money gate or state that changes, so
-                      nothing in this card is ever dismissed forever. */}
-                  <DismissX
-                    onClick={() => setHiddenNow(prev => new Set(prev).add(attnRowKey(a.key)))}
-                    label="Hide for now"
-                    title="Hide until next time you open the dashboard"
-                  />
+                      nothing in this card is ever dismissed forever.
+                      And only a NON-TURN row gets an × at all: `shownAttn`
+                      ignores `hiddenNow` for turn rows, so rendering one here
+                      would be a button whose press does nothing. */}
+                  {!a.turn && (
+                    <DismissX
+                      onClick={() => setHiddenNow(prev => new Set(prev).add(attnRowKey(a.key)))}
+                      label="Hide for now"
+                      title="Hide until next time you open the dashboard"
+                    />
+                  )}
                 </>
               }
             />
@@ -2554,6 +2663,31 @@ export default function ContractorDashboard() {
                 </DashCard>
               );
             })()}
+            {/* ⚠️ THE ABSENCE OF AN UNREAD CHIP IS NOT "NO MESSAGES" IF THE READ
+                FAILED (2026-12-19). `unreadFor` returns 0 for every job when
+                `my_conversations()` errors, so without this line a dropped
+                connection renders as a job list with no chips anywhere —
+                indistinguishable from a quiet day, and quietly wrong in the one
+                direction that costs a pro the job. This is the per-row answer to
+                "a failed read is not an empty result": the chips themselves
+                cannot each carry a dead end, so the uncertainty is stated ONCE,
+                here, above the list the chips belong to.
+
+                Only `convError` — not `inboxError` — because job threads come
+                from `my_conversations()` alone. The bid half is request-scoped
+                and never attaches to a job card, so folding its failure in here
+                would raise an alarm about a surface this list does not show.
+
+                Gated on `myJobs.length > 0`: with no jobs there are no chips to
+                be missing, so there is nothing to correct. Refresh is an honest
+                remedy here — this is a transient read, not a settled refusal. */}
+            {myJobs.length > 0 && convError && (
+              <div role="status" style={{ display:"flex", alignItems:"center", gap:".6rem", flexWrap:"wrap" as const, marginBottom:"var(--ff-s3)", padding:".65rem .8rem", borderRadius:"10px", background:"rgba(var(--ff-warn-rgb), .1)", border:"var(--ff-hair-w) solid rgba(var(--ff-warn-rgb), .3)", fontSize:".82rem", color:"var(--ff-text)", lineHeight:1.5 }}>
+                <Ic name="alert-triangle" size={14} color="var(--ff-warn)" />
+                <span style={{ flex:"1 1 12rem", minWidth:0 }}>We couldn't check your messages just now, so these jobs won't show new-message counts. Nothing has been lost.</span>
+                <button onClick={() => void refreshConvs()} style={{ padding:".35rem .8rem", minHeight:"32px", borderRadius:"8px", background:"rgba(var(--ff-accent-rgb), .14)", border:"1px solid rgba(var(--ff-accent-rgb), .4)", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".78rem", fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" as const }}>Try again</button>
+              </div>
+            )}
             {myJobs.length === 0 ? (
               <div style={{ textAlign:"center" as const, padding:"2.5rem 1.5rem", color:"rgba(var(--ff-muted), .5)" }}>
                 <div style={{ marginBottom:".75rem" }}><Ic name="clipboard-list" size={40} color="var(--ff-c10)" /></div>
@@ -2571,8 +2705,51 @@ export default function ContractorDashboard() {
                 <div style={{ display:"flex", gap:".75rem", justifyContent:"space-between", marginBottom:".75rem" }}>
                   <div style={{ minWidth:0, flex:"1 1 auto" }}>
                     <div style={{ fontSize:"1rem", fontWeight:500, marginBottom: "var(--ff-s1)" }}>{job.request?.service_needed ?? "Job"}</div>
-                    <div style={{ fontSize:".72rem", fontFamily:"monospace", color:"var(--ff-c10)", marginBottom:".3rem" }}>{jobCode(job.id)}</div>
-                    <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .6)", marginBottom: "var(--ff-s1)" }}><Ic name="user" size={13} style={{ marginRight:4 }} />{job.client?.first_name || "Your client"}</div>
+                    {/* The job code used to sit HERE, on every collapsed row, in
+                        monospace orange — a reference number a pro needs exactly
+                        twice (filing a claim, quoting us an email) printed on
+                        every line of a list they scan to find today's work. It
+                        moved into the expanded card below, which is where the
+                        client side has always had it (ClientDashboard renders it
+                        for `activeJob` only). Search is unaffected: `jobCode` is
+                        still one of the searchable fields at the top of this
+                        file, so typing a code still finds the job even though no
+                        row displays one. */}
+                    <div style={{ fontSize:".82rem", color:"rgba(var(--ff-muted), .6)", marginBottom: "var(--ff-s1)", display:"flex", alignItems:"center", gap:".4rem", flexWrap:"wrap" as const }}>
+                      <span><Ic name="user" size={13} style={{ marginRight:4 }} />{job.client?.first_name || "Your client"}</span>
+                      {/* ── The unread chip, ALONGSIDE the job (2026-12-19) ──────────
+                          The owner's rule for the client side was "keep it along
+                          side each request"; this is the same move for a queue of
+                          jobs, and it matters MORE here. Before this, `unreadFor`
+                          was read in exactly one place on this page — inside the
+                          EXPANDED card — so a pro holding five collapsed jobs and
+                          one unread message had to open all five to find it. A
+                          client typically has one live request and would stumble on
+                          it; a pro has a list, and a list hides things.
+
+                          It also carries the whole weight on a phone now: ship 1
+                          re-parented Messages under Account, so the inbox is two
+                          taps deep. This chip is the ONE-tap route, and it goes
+                          straight to the thread rather than merely expanding the
+                          card — hence stopPropagation, since the row's own onClick
+                          is `openJob`.
+
+                          Hidden at zero, per the three-state rule: an unread count
+                          of nothing is space spent on nothing. It reads the SAME
+                          `unreadFor` as the in-card button and the bottom-bar
+                          badge, so the three cannot disagree about what is unread.
+                          The "we could not tell" case is NOT handled by hiding —
+                          see the banner above this list. */}
+                      {unreadFor(job.id) > 0 && (
+                        <button
+                          onClick={e => { e.stopPropagation(); if (activeJobId !== job.id) openJob(job); setChatJob(job); void markConvRead(job.id); }}
+                          aria-label={unreadFor(job.id) + " unread message" + (unreadFor(job.id) === 1 ? "" : "s") + " about this job"}
+                          style={{ display:"inline-flex", alignItems:"center", gap:".3rem", padding:".2rem .5rem", minHeight:"28px", borderRadius:"99px", background:"rgba(var(--ff-accent-rgb), .14)", border:"var(--ff-hair-w) solid rgba(var(--ff-accent-rgb), .4)", color:"var(--ff-text)", fontFamily:"inherit", fontSize:".74rem", fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" as const }}>
+                          <Ic name="message-square" size={12} color="var(--ff-c10)" />
+                          {unreadFor(job.id) > 9 ? "9+ new" : unreadFor(job.id) + " new"}
+                        </button>
+                      )}
+                    </div>
                     {jobDestination(job).text && (
                       <a href={mapsUrl(jobDestination(job).text)} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
                         title={jobDestination(job).exact ? undefined : "Approximate area — the client confirms their full address when they pay the deposit."}
@@ -2600,6 +2777,11 @@ export default function ContractorDashboard() {
                 </div>
                 {activeJobId === job.id && (
                   <div onClick={e => e.stopPropagation()} style={{ marginTop:"1rem", borderTop:"var(--ff-hair-w) solid rgba(var(--ff-fg), .07)", paddingTop:"1rem" }}>
+                    {/* Moved down from the collapsed row (2026-12-19) — one
+                        code on the job you have open, not one on every row of
+                        the list. Same placement and same title as the client
+                        side's copy. */}
+                    <div style={{ fontSize:".72rem", fontFamily:"monospace", color:"var(--ff-c10)", marginBottom:".75rem" }} title="Quote this Job ID when filing a claim or emailing us">{jobCode(job.id)}</div>
                     <RequestPhotoQuote requestId={job.request_id} photoPath={job.request?.photo_path} estimatedQuote={job.request?.estimated_quote} quoteNotes={job.request?.quote_notes} canQuote={["assigned","scheduled","in_progress"].includes(job.status)} />
 
                     {/* Every job needs a signed service agreement before the client can pay,

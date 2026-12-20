@@ -186,6 +186,15 @@ INVARIANTS = {
         # symptom is a big job sitting at 'proposed' forever with the contractor
         # unpaid and no error on any surface.
         "<MilestonePanel",
+        # 2026-12-19: the button for the attention row the BAND promotes --
+        # added with the contractor's twin, which is where the reasoning is
+        # written out in full. Short version: <AttentionCard> renders
+        # `attnRows.slice(1)`, so row 0 lives in exactly one place in the tree
+        # and the hoist and the slice have to move together. Lose this and the
+        # client keeps the headline (the pass still publishes `attnRows[0].hero`)
+        # and loses the only control for it anywhere -- "Review & sign", "Pay
+        # balance", "Pick your pro" -- with nothing thrown.
+        "runAttn(attnRows[0])",
     ],
     # 2026-11-19: the client's only route to a STATEMENT OF ACCOUNT -- a year of
     # spending on one page. MIN_COUNTS carries the count: it renders on BOTH
@@ -229,6 +238,36 @@ INVARIANTS = {
         # "<DashboardBottomBar" finds both call sites and this table's two
         # entries at once; the per-file dict is what keeps them independent.
         "<DashboardBottomBar",
+        # 2026-12-19: the per-job unread chip on the COLLAPSED job row -- the
+        # pro's only one-tap route to a waiting message now that ship 1 put the
+        # Messages tab two taps deep under Account. Needled on its own label
+        # rather than on `unreadFor(job.id) > 0`, which the in-card button also
+        # spells, so losing the chip while keeping the button still fails.
+        #
+        # Textbook membership: nothing throws, the count is still correct, the
+        # Messages tab still works, and the symptom is a pro who looks at a list
+        # of five jobs, sees nothing, and doesn't answer a client for two days.
+        # Invisible on a desktop in particular, where the sidebar still carries a
+        # Messages entry with the same badge -- so the person most able to notice
+        # is the one least affected.
+        '"9+ new"',
+        # 2026-12-19: the button for the attention row the BAND promotes.
+        # <AttentionCard> below renders `shownAttn.slice(1)`, so row 0 exists in
+        # exactly one place in the tree -- this block -- and the two have to
+        # move together. Lose the button and the most urgent thing on the page
+        # KEEPS its headline (the Pass still publishes `shownAttn[0].hero` and
+        # its sentence) and loses its only control anywhere: the claim that
+        # needs a reply, the agreement that has to go out, the photos that
+        # unlock payment. Nothing throws, the list is still correct, the counts
+        # are still right, and the page reads as though it were merely
+        # informing you.
+        #
+        # Needled on the handler rather than on the "more below" span beside it,
+        # which survives the button's deletion, or on `shownAttn[0]`, which the
+        # hero and sub also spell -- the point is to fail when the CONTROL goes
+        # while the headline stays, since that is the failure the pairing
+        # creates.
+        "shownAttn[0].onClick",
     ],
     "src/pages/AdminDashboard.tsx": [
         "<ContractPanel", "<DashShell",
