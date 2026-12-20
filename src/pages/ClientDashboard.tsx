@@ -77,6 +77,7 @@ import { useBidThreads, bidToConversation } from "@/lib/bidThreads";
 import FadeImg from "@/components/FadeImg";
 import ClientProsTab from "./client/ClientProsTab";
 import ClientRecurringTab from "./client/ClientRecurringTab";
+import DeadEnd from "@/components/ui/DeadEnd";
 import { reqSearchFields, STATUS_META, canRemoveRequest, type ClientTab } from "./client/shared";
 import ClientHistoryTab from "./client/ClientHistoryTab";
 
@@ -115,11 +116,24 @@ const CLIENT_NAV: SidebarItem[] = [
  *
  * My Pros appears only past 3, because up to 3 are already fully rendered on the
  * home tab and the tab would be a duplicate of a strip they can already see.
+ *
+ * ⚠️ THREE STATES, AND THE THIRD ONE SHOWS (2026-12-19). `prosFailed` /
+ * `plansFailed` mean the list read ERRORED, which is not the same fact as the
+ * list being empty, and the difference decides whether a door exists. A count of
+ * zero is "not earned yet → hide"; a failed read is "we could not tell → NEVER
+ * hide", because the tab is the only surface where the client can be told, and
+ * the only place a Refresh button can sit. The tab body renders <DeadEnd> in
+ * that case — see the two tab mounts below.
+ *
+ * It is deliberately one filter, not a second opinion in the caller: the phone
+ * bar is a view of this function, so a flag read here reaches both.
  */
-function visibleNav(opts: { pros: number; plans: number; past: number }): SidebarItem[] {
+type NavCounts = { pros: number; plans: number; past: number; prosFailed?: boolean; plansFailed?: boolean };
+
+function visibleNav(opts: NavCounts): SidebarItem[] {
   const show = new Set<string>(["requests", "messages", "profile"]);
-  if (opts.pros > 3)  show.add("pros");
-  if (opts.plans > 0) show.add("recurring");
+  if (opts.pros > 3 || opts.prosFailed)   show.add("pros");
+  if (opts.plans > 0 || opts.plansFailed) show.add("recurring");
   if (opts.past > 0)  show.add("history");
   return CLIENT_NAV.filter(it => show.has(String(it.key)));
 }
@@ -145,7 +159,7 @@ function visibleNav(opts: { pros: number; plans: number; past: number }): Sideba
  * refuses to morph for a single child, so that client taps Account and simply
  * lands on Account. There is no "1 item" menu and no empty drawer.
  */
-function phoneNav(opts: { pros: number; plans: number; past: number }): BottomNavItem[] {
+function phoneNav(opts: NavCounts): BottomNavItem[] {
   const vis = visibleNav(opts);
   const has = (k: string) => vis.some(it => String(it.key) === k);
   const INSIDE_ACCOUNT = ["profile", "pros", "recurring", "history"];
@@ -283,6 +297,25 @@ export default function ClientDashboard() {
   const [histFilter, setHistFilter] = useState<"all"|"active"|"completed"|"cancelled">("all");
   const [histLimit, setHistLimit] = useState(5);
   const [pros, setPros]             = useState<any[]>([]);
+  /**
+   * ⚠️ A FAILED READ IS NOT AN EMPTY LIST, AND HERE THE DIFFERENCE IS A WHOLE
+   * TAB (2026-12-19).
+   *
+   * `list_my_pros()` and `list_my_recurring_plans()` used to collapse to `[]` on
+   * error, and `[]` is exactly what `visibleNav()` reads to decide the tab has
+   * not been earned yet. So a dropped connection didn't show an error — it
+   * REMOVED My Pros and Recurring Plans from the sidebar and from the phone's
+   * Account drawer, leaving a client who has eight saved pros and a monthly
+   * cleaning plan with no route to either and nothing on screen saying why.
+   * That is the three-state rule's worst case reached by accident: the
+   * unreachable feature and the silent failure at once.
+   *
+   * Hence two flags, not one, and hence they are read by `visibleNav` rather
+   * than by the tab body: *we could not tell* must SHOW the tab, because the
+   * tab is the only place the explanation can live.
+   */
+  const [prosFailed, setProsFailed]   = useState(false);
+  const [plansFailed, setPlansFailed] = useState(false);
   const [referral, setReferral]     = useState<any>(null);
   const [rewindOpen, setRewindOpen] = useState(false);
   /**
@@ -560,8 +593,17 @@ export default function ClientDashboard() {
         }
         setProfile(profData);
         setRequests(reqs.data ?? []);
+        // ⚠️ `.error` IS CHECKED HERE ON PURPOSE — see `prosFailed` above. These
+        // two reads are the only ones in this load whose EMPTINESS removes a
+        // navigation entry, so collapsing an error to `[]` is not a benign
+        // "show nothing", it is "show nothing and delete the door". Neither
+        // failure stops the dashboard: a client whose pros list is unreachable
+        // can still pick a pro, sign, and pay, so this is a flag, never
+        // `setLoadError`.
+        setProsFailed(!!myPros.error);
         setPros(myPros.data ?? []);
         setReferral(ref.data ?? null);
+        setPlansFailed(!!planRows.error);
         setPlans(planRows.data ?? []);
         // Which banners this account has already waved away. Fired here rather
         // than inside the Promise.all above because it must not be able to fail
@@ -2470,10 +2512,15 @@ export default function ClientDashboard() {
 
   // The earned-tab counts, resolved ONCE. Both navs read them, so the phone and
   // the desktop cannot disagree about whether this client has a History tab.
-  const navCounts = {
+  // The two failure flags ride along so the count and the "we couldn't tell"
+  // answer are resolved in the same object — a separate test at the call site is
+  // how the phone and the desktop would start disagreeing.
+  const navCounts: NavCounts = {
     pros: pros.length,
     plans: plans.length,
     past: requests.filter(r => r.status === "completed" || r.status === "cancelled").length,
+    prosFailed,
+    plansFailed,
   };
   const navItems = visibleNav(navCounts);
 
@@ -2853,7 +2900,16 @@ export default function ClientDashboard() {
           </>
         )}
 
-        {activeTab === "pros" && <ClientProsTab pros={pros} toggleFav={toggleFav} rehire={rehire} />}
+        {/* ⚠️ THE TAB IS SHOWN WHEN THE READ FAILED, AND THIS IS WHY (2026-12-19).
+            `visibleNav` keeps My Pros in the nav on `prosFailed`, so the tab
+            exists; without the branch below it would open onto the empty state,
+            which tells a client with eight saved pros that they have none. A
+            wrong fact stated confidently is worse than the hidden tab it
+            replaced. <DeadEnd> keeps its default retry, because a dropped read
+            is exactly the case a refresh clears. */}
+        {activeTab === "pros" && (prosFailed
+          ? <DeadEnd msg="We couldn't load your saved pros just now." />
+          : <ClientProsTab pros={pros} toggleFav={toggleFav} rehire={rehire} />)}
 
         {/* The referral card used to live here. It moved to Settings on
             2026-09-01 (`src/components/ReferralCard.tsx`), because this tab is
@@ -2868,7 +2924,13 @@ export default function ClientDashboard() {
             the code and its status to decide whether that prompt may fire at
             all, and a retired code must never be offered for sharing. */}
 
-        {activeTab === "recurring" && <ClientRecurringTab plans={plans} busyPlan={busyPlan} prepayPlan={prepayPlan} togglePlan={togglePlan} />}
+        {/* Same shape as My Pros above, and the stakes are higher here: a
+            recurring plan is money on a schedule, so "you have no plans" said
+            wrongly is a client who stops expecting a charge they are still
+            going to get. */}
+        {activeTab === "recurring" && (plansFailed
+          ? <DeadEnd msg="We couldn't load your recurring plans just now." />
+          : <ClientRecurringTab plans={plans} busyPlan={busyPlan} prepayPlan={prepayPlan} togglePlan={togglePlan} />)}
 
         {activeTab === "requests" && (
         <>

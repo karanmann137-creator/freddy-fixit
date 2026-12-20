@@ -57,6 +57,17 @@ INVARIANTS = {
     # of feedback, which is the sort of thing only the owner would find.
     "src/pages/ClientDashboard.tsx": [
         "<ContractPanel", "<DashShell",
+        # 2026-12-19: the two "we could not tell" branches on the earned tabs.
+        # `visibleNav` now KEEPS My Pros / Recurring Plans in the nav when
+        # `list_my_pros` or `list_my_recurring_plans` errored, because hiding a
+        # tab on a failed read is the unreachable feature. That only helps if
+        # the tab body says so -- drop these two branches and the tab opens
+        # straight onto its empty state, telling a client with eight saved pros
+        # and a live monthly plan that they have neither. Nothing throws, the
+        # nav entry is still there, and the wrong fact is stated confidently.
+        # MIN_COUNTS carries the count because the two are the same shape and a
+        # plain `in` test passes while one of them is gone.
+        "<DeadEnd",
         # 2026-11-07: the ONLY surface on the platform that can approve or
         # decline a pending price change. adjust-payment and
         # decline_price_change both need a real auth.uid(), so neither is
@@ -447,6 +458,9 @@ MIN_COUNTS = {
     # of the three is a credit note that is missing exactly when the job sits in
     # the third, which is the state nobody tests.
     ("src/pages/ClientDashboard.tsx", "openCreditNote(activeJob)"): 3,
+    # The pros branch and the plans branch, which were written together and
+    # would be deleted together by anyone "tidying" one of them.
+    ("src/pages/ClientDashboard.tsx", "<DeadEnd"): 2,
     ("src/pages/client/ClientHistoryTab.tsx", "{bookkeeping}"): 2,
 }
 
