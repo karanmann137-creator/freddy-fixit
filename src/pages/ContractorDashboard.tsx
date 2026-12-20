@@ -41,7 +41,7 @@ import BidChat from "@/components/BidChat";
 import DismissX from "@/components/DismissX";
 import DashSearch from "@/components/DashSearch";
 import { searchTokens, matchesSearch } from "@/lib/dashSearch";
-import { Pass, PassTop, IconButton, StateLine, Hero, HeroSub, PassMeta, PassMetaItem, JobSwitcher, AttentionCard, Row, Button, DashShell, DashContent, DashCard, type State, type RowTone } from "@/components/ui";
+import { Pass, StateLine, Hero, HeroSub, PassMeta, PassMetaItem, JobSwitcher, AttentionCard, Row, Button, DashShell, DashContent, DashCard, type State, type RowTone } from "@/components/ui";
 
 /**
  * Every tab this page can route to. This array is the ROUTING table, not the
@@ -148,6 +148,47 @@ const STAGE_MATCH: Record<string, (j: any) => boolean> = {
   working:   j => j.status === "in_progress",
   payment:   j => j.status === "pending_confirmation" || (j.status === "completed" && j.payment_status === "held"),
 };
+/**
+ * STAGE_LABEL / jobStatusLabel — ONE name per state, shared by the pipeline
+ * strip and the status pill on every job card (2026-12-20).
+ *
+ * The pill used to render `job.status.replace("_"," ")`, i.e. the raw enum off
+ * the database, so the same job was called "pending confirmation" on its card
+ * and "Awaiting payment" by the strip filtering for it — two names for one
+ * state, about 300px apart, and the one on the card was the one that did not
+ * say what the pro has to do about it. Worse, "assigned" was a single word for
+ * the two stages the strip correctly splits: a job awaiting the pro's estimate
+ * and a job awaiting the client's answer to a time the pro already proposed.
+ * Those are opposite turns and the card said the same thing for both.
+ *
+ * So the pill asks STAGE_MATCH, which is the matcher the strip chips already
+ * use — not a parallel table that can drift from it. Add a stage and the pill
+ * learns its name for free; rename one here and both surfaces change together.
+ *
+ * The fallback is a humanised status rather than a stage name, because a state
+ * with no stage (`pending`, `matched`, a settled `completed`, `cancelled`) is a
+ * state the strip deliberately does not chip — inventing a stage label for it
+ * would be asserting a stage that does not exist.
+ */
+const STAGE_LABEL: Record<string, string> = {
+  propose:   "Needs your estimate",
+  awaiting:  "Awaiting client",
+  scheduled: "Scheduled",
+  working:   "In progress",
+  payment:   "Awaiting payment",
+};
+const STATUS_LABEL: Record<string, string> = {
+  pending:   "Pending",
+  matched:   "Matched",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+function jobStatusLabel(j: any): string {
+  for (const k of ["propose","awaiting","scheduled","working","payment"]) {
+    if (STAGE_MATCH[k]?.(j)) return STAGE_LABEL[k];
+  }
+  return STATUS_LABEL[j?.status] ?? String(j?.status ?? "").replace(/_/g, " ");
+}
 // `canWithdraw(j)` — mirrors the server guard `job_money_block()`, deliberately
 // stricter — is imported from src/lib/jobRules.ts (pure, so the mobile app
 // shares it). The full reasoning moved with it.
@@ -176,14 +217,15 @@ const jobDestination = (j: any): { text: string; exact: boolean } => {
   return { text: String(j?.request?.location || "").trim(), exact: false };
 };
 
-const STAGE_LABEL: Record<string, string> = {
-  propose: "needs your estimate",
-  awaiting: "awaiting client approval",
-  scheduled: "scheduled",
-  working: "in progress",
-  payment: "awaiting payment",
-};
-
+// ⚠️ A SECOND `STAGE_LABEL` USED TO LIVE HERE AND IT IS GONE (2026-12-20).
+// It held lowercase sentence fragments ("needs your estimate", "awaiting client
+// approval") for the filter caption and the empty state, which made THREE names
+// for each state on one page — this table, the strip chips' inline strings, and
+// the raw enum on the job pill. The canonical table is now the one above, and
+// the two mid-sentence call sites lowercase it at the point of use, so a rename
+// reaches every surface. The one wording that changed is "awaiting client
+// approval" → "awaiting client", which is the chip's wording.
+//
 // The contractor can dismiss the profile nudge if they believe they're done.
 // The token records WHICH gaps were dismissed, so if the set later changes
 // (e.g. insurance lapses) the nudge comes back rather than staying silent.
@@ -1765,7 +1807,19 @@ export default function ContractorDashboard() {
   // simply doesn't render.
   const awaitingUnknown = awaitingJobs.some(j => j.amount && netPayout(j) == null);
   const awaitingTotal = awaitingUnknown ? 0 : awaitingJobs.reduce((t,j) => t + (j.amount ? (netPayout(j) ?? 0) : 0), 0);
-  const STATUS_COLORS: Record<string,string> = { pending:"var(--ff-warn)", matched:"var(--ff-info)", in_progress:"var(--ff-c10)", completed:"var(--ff-success)", cancelled:"var(--ff-danger)", assigned:"var(--ff-info)", scheduled:"#8b5cf6", pending_confirmation:"var(--ff-warn)" };
+  // ⚠️ `scheduled` WAS `#8b5cf6` AND THAT WAS A LIGHT-MODE BUG (2026-12-20).
+  // A raw literal renders its dark value on the off-white ground with nothing
+  // thrown — the pipeline strip's own docblock above records the identical hex
+  // being taken out of there on 2026-11-08, and this map was simply missed in
+  // that pass. It is a token now.
+  //
+  // It became `--ff-info` rather than a new hue, for the reason the strip gives
+  // for collapsing ITS two purples: the strip had one hex on two stages, so the
+  // purple was already carrying no distinction. `matched`, `assigned` and
+  // `scheduled` all say the same thing to a pro — the job is in motion and is
+  // not waiting on a decision from them — and that is what info means here.
+  // Warn is reserved for the states that ARE on them.
+  const STATUS_COLORS: Record<string,string> = { pending:"var(--ff-warn)", matched:"var(--ff-info)", in_progress:"var(--ff-c10)", completed:"var(--ff-success)", cancelled:"var(--ff-danger)", assigned:"var(--ff-info)", scheduled:"var(--ff-info)", pending_confirmation:"var(--ff-warn)" };
   // "Reliability streak" — consecutive most-recent finished jobs that were completed & confirmed with no claim.
   const streak = (() => {
     const finished = [...myJobs]
@@ -2122,9 +2176,20 @@ export default function ContractorDashboard() {
     // meta row is better than three blank label/value pairs, which read as a
     // broken component rather than as "nothing yet" — same call as the client
     // side's "NOTHING OPEN" branch.
+    //
+    // ⚠️ "OPEN NEAR YOU" IS GONE (2026-12-20) — it was the same integer as the
+    // pipeline strip's "New leads" chip, `availableJobs.length`, rendered about
+    // 100px below it on the same screen. Two copies of one number is worse than
+    // one in both directions: the pro has to decide whether they disagree, and
+    // the chip is the better copy because it is a CONTROL (it switches to
+    // Available) while the meta cell was a dead figure.
+    //
+    // It also held the band's only `accent`, so the accent is now free for
+    // whichever branch below actually needs it. Before adding a meta cell,
+    // check the `stages` array — if a chip already carries the number, the cell
+    // is a duplicate.
     const meta = [
       { label: "Active jobs", value: String(liveJobs.length) },
-      { label: "Open near you", value: String(availableJobs.length), accent: availableJobs.length > 0 },
       { label: "This week", value: "$" + Number(earn?.this_week ?? 0).toFixed(0) },
     ];
     if (shownAttn.length > 0) {
@@ -2210,18 +2275,49 @@ export default function ContractorDashboard() {
           Same component, same props and the same forceNavy default as the
           client side, so the two cannot drift.
 
-          `lead` REPLACES the mark and wordmark on purpose — this renders under
-          the global TopNav, which already carries the logo, and two logos ~60px
-          apart reads as a layout bug. See PassTop's docblock. */}
+          ⚠️ GATED TO MY JOBS (2026-12-20), matching the client side, which was
+          gated the day before after the owner found this band still sitting on
+          top of the Account tab. The contractor copy had the same bug and a
+          wider blast radius: the band, the attention list and BOTH setup
+          banners render outside the tab switch, so a pro who tapped Earnings to
+          check a payout got ~400px of "here is what needs you" above the
+          number they came for, on every single tab.
+
+          Write the gate as `activeTab === "jobs"`, never `activeTab !== "x"` —
+          the negated form silently adopts every tab added later, which is how
+          this would come back.
+
+          This hides CHROME on other tabs, which is NOT what the hide-until-
+          needed rule forbids: it forbids hiding a tab, or a control, when a
+          read failed. Nothing here becomes unreachable — My Jobs is the first
+          item in the phone bottom bar and carries every one of these controls,
+          and the money-gating rows additionally badge the bottom bar. The JSX
+          stays mounted either way, so the `check_mounts.py` needles still
+          match.
+
+          ⚠️ AND THERE IS NO <PassTop> HERE ANY MORE. It held two things and
+          both were already said elsewhere. The greeting ("HI, KARAN") was the
+          top row of the band and bought nothing — the global TopNav above it
+          already carries the account, so the name was the third piece of
+          repeated chrome inside 60px, and the row cost a whole `var(--ff-s5)`
+          above the one thing a pro opens this page for: their jobs. Its
+          `lead` prop existed only to suppress the logo PassTop would otherwise
+          have drawn under the TopNav's logo — a row whose only job was to
+          cancel its own default.
+
+          The unread IconButton went with it, and that is now a REMOVAL OF A
+          FOURTH ROUTE, not of the route. Ship 2 put an unread chip on each
+          collapsed job row, the bottom bar badges Account with `msgUnread`
+          (line ~3164), and an unread message also raises its own attention
+          row. The icon in the band was the one of the four that didn't say
+          WHICH job the message was about, which is the thing the owner asked
+          for by name on the client side.
+
+          If a future standalone/mobile pass needs a header row back, the
+          component is still exported — import PassTop and give it a `lead`. */}
+      {activeTab === "jobs" && (
       <div style={{ margin:"0 var(--ff-s4) var(--ff-s5)", borderRadius:"var(--ff-r4)", overflow:"hidden", boxShadow:"var(--ff-lift-3)" }}>
         <Pass>
-          <PassTop lead={<span className="ffu-wordmark">{profile?.first_name ? "HI, " + String(profile.first_name).toUpperCase() : "WELCOME BACK"}</span>}>
-            {msgUnread > 0 && (
-              <IconButton label={msgUnread + " unread message" + (msgUnread === 1 ? "" : "s")} badge={msgUnread} onClick={() => { setActiveTab("messages"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
-                <Ic name="message-square" size={16} />
-              </IconButton>
-            )}
-          </PassTop>
           {/* Live jobs only. No `alwaysShow` and no length guard here — the
               component itself returns null under two jobs, and re-deriving that
               condition at the call site is how two readers of the same rule end
@@ -2293,6 +2389,7 @@ export default function ContractorDashboard() {
           )}
         </Pass>
       </div>
+      )}
 
       {showProfileCongrats && (
         <ProfileCompleteCelebration
@@ -2313,12 +2410,45 @@ export default function ContractorDashboard() {
       <DashContent className={tabAnim}>
         <ProfileCompletionModal role="contractor" profile={profile} contractor={contractor} onSetupPayouts={setupPayouts} />
 
+        {/* ── The three setup banners, GATED TO MY JOBS (2026-12-20) ──────────
+            Payout setup, profile gaps and the contractor guide are three
+            full-width orange boxes with the same tint, the same `.45` border,
+            the same warning/star glyph and the same layout, and they STACK: a
+            brand-new pro met all three before seeing a single job, on every
+            tab, because they sat outside the tab switch like the band did.
+
+            Gated rather than merged. Each one still answers a different
+            question ("we can't pay you", "your profile is thin", "here's how
+            this works"), each is separately dismissible and the dismiss state
+            is stored per banner, so folding them into one box would mean one ×
+            hiding three unrelated facts. The volume problem was never that
+            there are three — it was that there were three on Earnings too.
+
+            Same gate spelling as the band above: `activeTab === "jobs"`, never
+            a negation. */}
+        {activeTab === "jobs" && (<>
         {contractor && !contractor.stripe_payouts_enabled && (() => {
           const steps   = needsFor(stripeNeeds.requirements);
           const waiting = pendingText(stripeNeeds.pending);
           const blocked = disabledText(stripeNeeds.disabled_reason);
           // Nothing outstanding and Stripe is reviewing => reassure, don't nag.
           const onlyWaiting = steps.length === 0 && !!waiting;
+          // ⚠️ THE BAND ABOVE ALREADY SAYS THIS, so the banner renders only
+          // when it has something the band CANNOT say (2026-12-20). A pro with
+          // no bank account was told four times on one screen: the `payout-lock`
+          // attention row, the band headline it is hoisted into, this banner,
+          // and the Earnings tab. Gating the band to this tab fixed the fourth;
+          // this fixes the third.
+          //
+          // What the band can't carry is Stripe's ITEMISED list — the specific
+          // documents outstanding, the "we're reviewing it" note, and the
+          // `disabled_reason`. When Stripe has given us none of those, this box
+          // is a second copy of the sentence directly above it with a second
+          // copy of the same button, so it does not render at all; the band's
+          // own "Connect your payouts to continue" row keeps the headline and
+          // the control. Never add a bare `else` branch here that re-renders a
+          // generic version — that is the duplicate coming back.
+          if (steps.length === 0 && !waiting && !blocked) return null;
           return (
           <div style={{ margin:"0 0 1.25rem", padding:"1rem 1.1rem", borderRadius:"12px", background:"rgba(var(--ff-accent-rgb), .1)", border:"1px solid rgba(var(--ff-accent-rgb), .45)", display:"flex", flexWrap:"wrap" as const, alignItems:"center", gap:".75rem", justifyContent:"space-between" }}>
             <div style={{ flex:"1 1 260px" }}>
@@ -2438,6 +2568,7 @@ export default function ContractorDashboard() {
             <DismissX onClick={dismissGuide} label="Hide this" title="Hide this" />
           </div>
         )}
+        </>)}
 
         {(activeTab === "jobs" || activeTab === "available" || activeTab === "calendar") && (() => {
           // Jobber-style workflow pipeline strip: where every job sits, at a glance.
@@ -2479,15 +2610,21 @@ export default function ContractorDashboard() {
           const stages: { key: string; label: string; count: number; color: string; onClick: () => void }[] = [
             { key: "leads", label: "New leads", count: availableJobs.length, color: TURN_NEW,
               onClick: () => { setActiveTab("available"); window.scrollTo({ top: 0, behavior: "smooth" }); } },
-            { key: "propose", label: "Needs your estimate", count: myJobs.filter(STAGE_MATCH.propose).length, color: TURN_YOU,
+            // ⚠️ The labels come from STAGE_LABEL (module level) as of
+            // 2026-12-20 — the job card's status pill reads the same table
+            // through `jobStatusLabel()`, so the chip a pro taps and the pill
+            // on the jobs it filters to CANNOT say different words for one
+            // state. They used to: the pill rendered the raw enum. Rename a
+            // stage in STAGE_LABEL, never here.
+            { key: "propose", label: STAGE_LABEL.propose, count: myJobs.filter(STAGE_MATCH.propose).length, color: TURN_YOU,
               onClick: () => { setActiveTab("jobs"); setJobFilter(f => f === "propose" ? null : "propose"); } },
-            { key: "awaiting", label: "Awaiting client", count: myJobs.filter(STAGE_MATCH.awaiting).length, color: TURN_THEM,
+            { key: "awaiting", label: STAGE_LABEL.awaiting, count: myJobs.filter(STAGE_MATCH.awaiting).length, color: TURN_THEM,
               onClick: () => { setActiveTab("jobs"); setJobFilter(f => f === "awaiting" ? null : "awaiting"); } },
-            { key: "scheduled", label: "Scheduled", count: myJobs.filter(STAGE_MATCH.scheduled).length, color: TURN_THEM,
+            { key: "scheduled", label: STAGE_LABEL.scheduled, count: myJobs.filter(STAGE_MATCH.scheduled).length, color: TURN_THEM,
               onClick: () => { setActiveTab("jobs"); setJobFilter(f => f === "scheduled" ? null : "scheduled"); } },
-            { key: "working", label: "In progress", count: myJobs.filter(STAGE_MATCH.working).length, color: TURN_YOU,
+            { key: "working", label: STAGE_LABEL.working, count: myJobs.filter(STAGE_MATCH.working).length, color: TURN_YOU,
               onClick: () => { setActiveTab("jobs"); setJobFilter(f => f === "working" ? null : "working"); } },
-            { key: "payment", label: "Awaiting payment", count: myJobs.filter(STAGE_MATCH.payment).length, color: TURN_MONEY,
+            { key: "payment", label: STAGE_LABEL.payment, count: myJobs.filter(STAGE_MATCH.payment).length, color: TURN_MONEY,
               onClick: () => { setActiveTab("jobs"); setJobFilter(f => f === "payment" ? null : "payment"); } },
           ];
           return (
@@ -2539,7 +2676,13 @@ export default function ContractorDashboard() {
 
             `danger` keeps its own treatment rather than becoming a tone: the
             claim row's button is the only destructive-adjacent control in the
-            card, and <Row>'s tones colour the ICON, not the button. */}
+            card, and <Row>'s tones colour the ICON, not the button.
+
+            ⚠️ GATED TO MY JOBS with the band (2026-12-20) — and it has to be
+            the SAME gate, not merely a similar one. Row 0 is rendered by the
+            band and rows 1+ by this card, so a tab that showed one without the
+            other would either repeat row 0 or drop it. They move together. */}
+        {activeTab === "jobs" && (
         <AttentionCard max={3}>
           {shownAttn.slice(1).map(a => (
             <Row
@@ -2569,6 +2712,7 @@ export default function ContractorDashboard() {
             />
           ))}
         </AttentionCard>
+        )}
 
         {activeTab === "jobs" && (() => {
           // Search COMPOSES with the pipeline-stage filter rather than replacing
@@ -2591,7 +2735,10 @@ export default function ContractorDashboard() {
             {jobFilter && myJobs.length > 0 && (
               <div style={{ display:"flex", alignItems:"center", gap:".6rem", marginBottom:"1rem", flexWrap:"wrap" as const }}>
                 <span style={{ fontSize:".8rem", color:"rgba(var(--ff-muted), .6)" }}>
-                  Showing {shown.length} job{shown.length === 1 ? "" : "s"} — {STAGE_LABEL[jobFilter] ?? jobFilter}
+                  {/* Lowercased at the point of use — one canonical STAGE_LABEL,
+                      two sentence positions. See the note where the second copy
+                      of this table was deleted. */}
+                  Showing {shown.length} job{shown.length === 1 ? "" : "s"} — {(STAGE_LABEL[jobFilter] ?? jobFilter).toLowerCase()}
                 </span>
                 <button onClick={() => setJobFilter(null)} style={{ ...s.btn, padding:".3rem .75rem", borderRadius:"99px", fontSize:".75rem" }}>Show all ×</button>
               </div>
@@ -2603,7 +2750,7 @@ export default function ContractorDashboard() {
               <div style={{ textAlign:"center" as const, padding:"2.5rem 1.5rem", color:"rgba(var(--ff-muted), .5)", fontSize:".9rem" }}>
                 {tokens.length > 0
                   ? <>No jobs match “{search}”. <button type="button" onClick={() => setSearch("")} style={{ background:"none", border:"none", color:"var(--ff-c10)", fontFamily:"inherit", fontSize:".9rem", fontWeight:600, cursor:"pointer", padding:0 }}>Clear search</button></>
-                  : <>No jobs {jobFilter ? (STAGE_LABEL[jobFilter] ?? "in this stage") : "here"} right now.</>}
+                  : <>No jobs {jobFilter ? (STAGE_LABEL[jobFilter] ?? "in this stage").toLowerCase() : "here"} right now.</>}
               </div>
             )}
             {(() => {
@@ -2770,8 +2917,16 @@ export default function ContractorDashboard() {
                         secondary text is the honest answer — the pill still
                         reads, it just doesn't assert. It was `#94a3b8`, which
                         was slate-400 in both themes and so sat at 2.6:1 on the
-                        off-white ground; the token is 71,85,105 in light. */}
-                    <span style={{ display:"inline-block", padding:".22rem .55rem", borderRadius:"99px", fontSize:".7rem", fontWeight:700, letterSpacing:".03em", textTransform:"uppercase" as const, whiteSpace:"nowrap" as const, color: STATUS_COLORS[job.status] ?? "rgb(var(--ff-muted))", background:"rgba(var(--ff-fg), .07)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)" }}>{job.status.replace("_"," ")}</span>
+                        off-white ground; the token is 71,85,105 in light.
+
+                        The TEXT is `jobStatusLabel(job)` as of 2026-12-20, not
+                        `job.status.replace("_"," ")`. The raw enum made this
+                        pill say "pending confirmation" about a job the strip
+                        300px above called "Awaiting payment", and say
+                        "assigned" for the two opposite turns the strip splits
+                        into "Needs your estimate" and "Awaiting client". Both
+                        now read one table. */}
+                    <span style={{ display:"inline-block", padding:".22rem .55rem", borderRadius:"99px", fontSize:".7rem", fontWeight:700, letterSpacing:".03em", textTransform:"uppercase" as const, whiteSpace:"nowrap" as const, color: STATUS_COLORS[job.status] ?? "rgb(var(--ff-muted))", background:"rgba(var(--ff-fg), .07)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)" }}>{jobStatusLabel(job)}</span>
                     {job.amount && <div style={{ fontSize:"1rem", fontWeight:600, color:"var(--ff-success)", marginTop:".35rem" }}>${job.amount}</div>}
                   </div>
                 </div>
@@ -3046,9 +3201,32 @@ export default function ContractorDashboard() {
                             <JobPhotos job={job} role="contractor" onError={m => notify(m)} onSaved={(kind, path) => patchJobPhoto(job.id, kind, path)} />
                           </div>
                           <div style={{ display:"flex", gap:".6rem", flexWrap:"wrap" as const }}>
-                            {/* Dimmed AND actually disabled while photos are outstanding —
-                                the reason is spelled out directly underneath. */}
-                            {!job.is_milestone && <button title={photosMissing(job).length ? "Add " + photosMissing(job).join(" and ") + " first." : undefined} style={{ ...s.btn, background:"var(--ff-success)", color:"var(--ff-bg)", border:"none", fontWeight:600, opacity: photosMissing(job).length ? .55 : 1, cursor: photosMissing(job).length ? "not-allowed" : "pointer" }} disabled={busyJobId === job.id || photosMissing(job).length > 0} onClick={() => markComplete(job)}>{busyJobId === job.id ?"Working…" : "✓ Mark complete"}</button>}
+                            {/* ⚠️ HIDDEN WHILE PHOTOS ARE OUTSTANDING, NOT DIMMED
+                                (2026-12-20). It used to render at `.55` with
+                                `cursor:not-allowed`, `disabled`, a `title`
+                                tooltip AND the sentence below — one fact said
+                                four ways, with a dead control at the middle of
+                                it. The owner's rule is the three states: not
+                                needed yet → hide; blocked and we know why →
+                                the plain-English reason and the thing that
+                                clears it, never a dead control.
+
+                                This is the MIDDLE state, so the reason has to
+                                stay, and it does: the sentence below names the
+                                exact photos and the <JobPhotos> uploader that
+                                clears it is directly above. The tooltip went
+                                with the button — a tooltip is hover-only, and
+                                this is a phone-first screen, so it was telling
+                                nobody anything on the device that matters.
+
+                                Hiding on `photosMissing(job)` is hiding on the
+                                SHARED predicate, which is what keeps this and
+                                the sentence from ever disagreeing. Note the
+                                safe direction: `photosMissing` returns [] when
+                                it has nothing to go on, so an unknown shows
+                                the button and the server guard refuses — never
+                                the reverse. */}
+                            {!job.is_milestone && photosMissing(job).length === 0 && <button style={{ ...s.btn, background:"var(--ff-success)", color:"var(--ff-bg)", border:"none", fontWeight:600 }} disabled={busyJobId === job.id} onClick={() => markComplete(job)}>{busyJobId === job.id ?"Working…" : "✓ Mark complete"}</button>}
                             {canWithdraw(job) && <button style={{ ...s.btn, color:"var(--ff-danger)", borderColor:"rgba(var(--ff-danger-rgb), .3)", background:"rgba(var(--ff-danger-rgb), .08)" }} disabled={busyJobId === job.id} onClick={() => withdrawJob(job)}>Withdraw</button>}
                           </div>
                           {!job.is_milestone && photosMissing(job).length > 0 && (

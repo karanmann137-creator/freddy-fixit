@@ -268,6 +268,47 @@ INVARIANTS = {
         # while the headline stays, since that is the failure the pairing
         # creates.
         "shownAttn[0].onClick",
+        # 2026-12-20: the gate that keeps the state band, the three setup
+        # banners, the attention card and the job list on My Jobs -- and ONLY on
+        # My Jobs. The client's twin above carries the long version of why this
+        # is needled; the contractor's differs in two ways worth writing down.
+        #
+        # First, MIN_COUNTS is 4, not 3. There is a fourth gated region here
+        # because the setup banners are their own fragment: payout setup,
+        # profile gaps and the contractor guide are three full-width orange
+        # boxes that STACK, and before this gate a brand-new pro met all three
+        # above the fold of every tab, including Earnings.
+        #
+        # Second, the blast radius of inverting it is bigger. The band renders
+        # `shownAttn[0]` and <AttentionCard> renders `.slice(1)`, so those two
+        # gates are halves of ONE list and must stay identical -- a tab that
+        # shows one without the other either repeats row 0 or decapitates the
+        # list. Needled for the INVISIBLE direction: narrow or invert this and
+        # the band, the hero, the pipeline strip's filter target, the switcher
+        # and the top attention rows all vanish from the pro's front door while
+        # <Pass>, <JobSwitcher> and <AttentionCard> stay mounted in the tree, so
+        # their own needles still match, typecheck is clean and the build is
+        # clean.
+        #
+        # ⚠️ Write it `activeTab === "jobs"`, never `activeTab !== "x"`. The
+        # negated form silently adopts every tab added later, which is exactly
+        # how the band came to sit on top of Earnings in the first place.
+        '{activeTab === "jobs" && (',
+        # 2026-12-20: the one table that names a pipeline stage. There were
+        # THREE namings of these five states on this page -- a lowercase table
+        # for the filter caption, inline strings on the strip chips, and the raw
+        # database enum on the job card's pill -- so one job was "pending
+        # confirmation" on its card and "Awaiting payment" on the chip that
+        # filtered to it, and "assigned" stood for the two OPPOSITE turns the
+        # strip correctly splits.
+        #
+        # Membership: its absence is invisible. Delete `jobStatusLabel` and the
+        # obvious repair is to put `job.status.replace("_"," ")` back, which
+        # typechecks, builds, renders, and quietly reintroduces the drift. Both
+        # halves are needled because the table without the function is just the
+        # chips again.
+        "const STAGE_LABEL",
+        "jobStatusLabel(job)",
     ],
     "src/pages/AdminDashboard.tsx": [
         "<ContractPanel", "<DashShell",
@@ -579,6 +620,11 @@ MIN_COUNTS = {
     # other publishes a decapitated list; the third is the request list itself.
     # Between them they are the entire front door, and each one goes silently.
     ("src/pages/ClientDashboard.tsx", '{activeTab === "requests" && ('): 3,
+    # Four on the contractor side, not three: the band's gate, the setup-banner
+    # fragment's, the attention card's and the job list body's. The banners are
+    # the extra one -- three stacked orange boxes that used to greet a new pro on
+    # every tab. Band and card must stay IDENTICAL (row 0 / rows 1+ of one list).
+    ("src/pages/ContractorDashboard.tsx", '{activeTab === "jobs" && ('): 4,
     ("src/pages/client/ClientHistoryTab.tsx", "{bookkeeping}"): 2,
 }
 

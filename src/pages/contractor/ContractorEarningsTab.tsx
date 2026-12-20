@@ -127,14 +127,58 @@ export default function ContractorEarningsTab(props: {
                 </DashCard>
               );
             })()}
-            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(min(130px, 100%), 1fr))", gap:"1rem", marginBottom:"1.5rem" }}>
-              {[["$" + totalEarned.toFixed(2), "Total Earned"], [contractor?.total_jobs ?? 0, "Jobs Completed"], [myJobs.filter(j=>j.status==="assigned"||j.status==="in_progress").length, "Active Jobs"], [contractor?.rating ? `⭐ ${contractor.rating}` : "—", "Avg Rating"], [streak > 0 ? "🔥 " + streak : "—", "Reliability Streak"], [respMins != null ? "⚡ " + respShort(respMins) : "—", "Response Time"]].map(([v,l]) => (
-                <div key={String(l)} style={s.earnCard} title={l === "Reliability Streak" ? "Jobs in a row completed and confirmed with no claims — clients see pros they can count on." : l === "Response Time" ? "Your typical time from a job being posted to your bid (last 120 days). Getting in early wins more jobs — most clients pick from the first estimates they see." : undefined}>
-                  <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"clamp(1.4rem,5vw,1.7rem)", letterSpacing:".04em", lineHeight:1.1, color:"var(--ff-c10)", marginBottom: "var(--ff-s1)" }}>{v}</div>
-                  <div style={{ fontSize:".72rem", textTransform:"uppercase", letterSpacing:".1em", color:"rgba(var(--ff-muted), .45)" }}>{l}</div>
+            {(() => {
+              /* ⚠️ A CARD THAT WOULD READ "—" IS NOT RENDERED (2026-12-20).
+                 This grid was a fixed six, and three of them — Avg Rating,
+                 Reliability Streak, Response Time — rendered an em dash until
+                 the pro had finished jobs, been reviewed and bid on something.
+                 So the FIRST thing a new contractor saw on the tab about their
+                 money was half of it blank: three big orange dashes under three
+                 labels, which reads as "we lost your numbers", not as "you
+                 haven't earned any yet".
+
+                 Hide-until-needed, same as every other control on this
+                 dashboard. The first three cards always render, and that is the
+                 distinction worth keeping: $0.00, 0 jobs and 0 active are
+                 NUMBERS — they are the honest answer to the question the tab
+                 asks — while "—" is an absence dressed up as an answer.
+
+                 The grid is `auto-fit`, so three cards fill the row rather than
+                 leaving holes where the other three were. It can never be
+                 empty: the first three are unconditional.
+
+                 The emoji went too (⭐ 🔥 ⚡ → <Ic>). They were inside the Bebas
+                 value string, so they rendered in whatever the OS emoji face
+                 is — a different typeface, a different weight and a colour that
+                 ignores `--ff-c10` — in the one row of the page that is
+                 supposed to be a set of matching numerals. There is no `flame`
+                 glyph in Ic and a MISSING GLYPH RENDERS BLANK rather than
+                 throwing, so the streak uses `check`, which is what the streak
+                 counts anyway: jobs completed and confirmed in a row. */
+              const cards: { v: any; l: string; tip?: string }[] = [
+                { v: "$" + totalEarned.toFixed(2), l: "Total Earned" },
+                { v: contractor?.total_jobs ?? 0, l: "Jobs Completed" },
+                { v: myJobs.filter(j=>j.status==="assigned"||j.status==="in_progress").length, l: "Active Jobs" },
+              ];
+              // `n` is typed off Ic's own prop rather than `string`, so a glyph
+              // that does not exist fails typecheck instead of rendering blank.
+              const glyph = (n: React.ComponentProps<typeof Ic>["name"]) => <Ic name={n} size={15} color="var(--ff-c10)" style={{ marginRight:".25rem", verticalAlign:"baseline" }} />;
+              if (contractor?.rating) cards.push({ v: <>{glyph("star")}{contractor.rating}</>, l: "Avg Rating" });
+              if (streak > 0) cards.push({ v: <>{glyph("check")}{streak}</>, l: "Reliability Streak",
+                tip: "Jobs in a row completed and confirmed with no claims — clients see pros they can count on." });
+              if (respMins != null) cards.push({ v: <>{glyph("zap")}{respShort(respMins)}</>, l: "Response Time",
+                tip: "Your typical time from a job being posted to your bid (last 120 days). Getting in early wins more jobs — most clients pick from the first estimates they see." });
+              return (
+                <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(min(130px, 100%), 1fr))", gap:"1rem", marginBottom:"1.5rem" }}>
+                  {cards.map(c => (
+                    <div key={c.l} style={s.earnCard} title={c.tip}>
+                      <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"clamp(1.4rem,5vw,1.7rem)", letterSpacing:".04em", lineHeight:1.1, color:"var(--ff-c10)", marginBottom: "var(--ff-s1)" }}>{c.v}</div>
+                      <div style={{ fontSize:".72rem", textTransform:"uppercase", letterSpacing:".1em", color:"rgba(var(--ff-muted), .45)" }}>{c.l}</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
             {expensesFailed && (
               <div style={{ ...s.earnCard, marginBottom:"1.5rem", textAlign:"left" as const, borderColor:"rgba(var(--ff-danger-rgb), .3)" }}>
                 <div style={{ fontSize:".85rem", color:"rgba(var(--ff-muted), .8)", lineHeight:1.5 }}>
