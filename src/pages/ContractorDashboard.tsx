@@ -149,7 +149,25 @@ const jobSearchFields = (j: any): (string | number | null | undefined)[] => [
   j?.status?.replace("_", " "), j?.amount, jobCode(j?.id ?? ""),
   j?.scheduled_at ? new Date(j.scheduled_at).toLocaleDateString() : null,
 ];
-import FreddyRewind from "@/components/FreddyRewind";
+// NO FREDDY REWIND IMPORT (2026-12-19) — and the component file is GONE, not
+// merely unmounted. The client entry came off earlier the same day; the owner
+// then said to take it off every dashboard and make the year-in-review an email
+// with a share link, sent once somebody has passed a job threshold. That left
+// this as the last mount, and an import-graph walk from src/main.tsx is the
+// authority on reachability — so the component under src/components/ was deleted
+// in the same ship rather than left as a file a doc vouches for. The two RPCs it
+// read (`get_contractor_rewind` / `get_client_rewind`) SURVIVE and are the data
+// source the email build calls; the 1080×1350 canvas share card is recoverable
+// from git history. See docs/open-queued.md for why the email is not built yet.
+//
+// ⚠️ The component's NAME is deliberately not spelled in CamelCase anywhere
+// under src/ any more, here or in the three sibling comments on the client side.
+// That is not squeamishness: `tools/ship.py`'s deletion gate greps SEARCH_ROOTS
+// for the import spelling and has no idea what a comment is, so an honest
+// write-up of a removal REFUSES the removal it documents. The searchable record
+// lives in docs/ (ux-laws, contractors, open-queued), which the gate does not
+// read, and in git history. **Generalise it: when you delete a file, the prose
+// explaining why cannot carry the needle the gate looks for.**
 import MilestonePanel from "@/components/MilestonePanel";
 import { useServicePricing, type ServicePrice } from "@/lib/servicePricing";
 import { freqLabel } from "@/lib/recurrence";
@@ -304,7 +322,8 @@ export default function ContractorDashboard() {
   const [expensesFailed, setExpensesFailed] = useState(false);       // read failed ≠ no costs logged
   const [goalInput, setGoalInput]     = useState("");
   const [savingGoal, setSavingGoal]   = useState(false);
-  const [rewindOpen, setRewindOpen]   = useState(false);
+  // `rewindOpen` is gone (2026-12-19) — see the missing Freddy Rewind import at
+  // the top of this file. Neither dashboard holds this state any more.
   const [loadError, setLoadError]     = useState(false);
   const [toast, setToast]             = useState<{ kind:"err"|"ok"; text:string }|null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -2844,7 +2863,7 @@ export default function ContractorDashboard() {
 
         {activeTab === "profile" && <ContractorProfileTab contractor={contractor} profile={profile} pulseAnchor={pulseAnchor} setShowProfileCongrats={setShowProfileCongrats} setContractor={setContractor} setOpenToOther={setOpenToOther} pricingForm={pricingForm} setPricingForm={setPricingForm} s={s} busyPricing={busyPricing} savePricing={savePricing} googleUrl={googleUrl} setGoogleUrl={setGoogleUrl} busyPf={busyPf} saveGoogleUrl={saveGoogleUrl} portfolio={portfolio} pfUrl={pfUrl} deletePortfolioItem={deletePortfolioItem} pfForm={pfForm} setPfForm={setPfForm} addPortfolioItem={addPortfolioItem} avail={avail} showCustomAvail={showCustomAvail} setShowCustomAvail={setShowCustomAvail} setAvailDays={setAvailDays} dayIsOn={dayIsOn} toggleDay={toggleDay} setAvailStart={setAvailStart} setAvailEnd={setAvailEnd} />}
 
-        {activeTab === "earnings" && <ContractorEarningsTab earn={earn} s={s} setRewindOpen={setRewindOpen} goalInput={goalInput} setGoalInput={setGoalInput} savingGoal={savingGoal} saveGoal={saveGoal} totalEarned={totalEarned} contractor={contractor} myJobs={myJobs} streak={streak} respMins={respMins} expensesFailed={expensesFailed} expenses={expenses} awaitingTotal={awaitingTotal} awaitingJobs={awaitingJobs} stripeNeeds={stripeNeeds} busyStripe={busyStripe} setupPayouts={setupPayouts} exportPayoutsCsv={exportPayoutsCsv} netPayout={netPayout} openPayoutStatement={openPayoutStatement} openEarningsSummary={openEarningsSummary} payoutYears={payoutYears} />}
+        {activeTab === "earnings" && <ContractorEarningsTab earn={earn} s={s} goalInput={goalInput} setGoalInput={setGoalInput} savingGoal={savingGoal} saveGoal={saveGoal} totalEarned={totalEarned} contractor={contractor} myJobs={myJobs} streak={streak} respMins={respMins} expensesFailed={expensesFailed} expenses={expenses} awaitingTotal={awaitingTotal} awaitingJobs={awaitingJobs} stripeNeeds={stripeNeeds} busyStripe={busyStripe} setupPayouts={setupPayouts} exportPayoutsCsv={exportPayoutsCsv} netPayout={netPayout} openPayoutStatement={openPayoutStatement} openEarningsSummary={openEarningsSummary} payoutYears={payoutYears} />}
 
         {activeTab === "reviews" && <ContractorReviewsTab myReviews={myReviews} s={s} />}
 
@@ -2928,7 +2947,6 @@ export default function ContractorDashboard() {
           }}
         />
       )}
-      {rewindOpen && <FreddyRewind mode="contractor" onClose={() => setRewindOpen(false)} />}
         {helpOpen && profile && (
           <RequestHelpModal userId={profile.id} onClose={() => setHelpOpen(false)} />
         )}

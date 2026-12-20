@@ -65,11 +65,12 @@ import { peekReferralError } from "@/lib/referralCode";
 import { sendContractCopy, CONTRACT_COPY_FAILED } from "@/lib/contractCopy";
 import ConfirmDialog, { type ConfirmState } from "@/components/ConfirmDialog";
 import ProfileCompletionModal from "@/components/ProfileCompletionModal";
-// NO `FreddyRewind` IMPORT HERE ANY MORE (2026-12-19) — the client's year-in-
+// NO FREDDY REWIND IMPORT HERE ANY MORE (2026-12-19) — the client's year-in-
 // review was removed from this dashboard by owner instruction. See the Account
-// tab below for the reasoning. ⚠️ `src/components/FreddyRewind.tsx` IS STILL
-// LIVE: ContractorDashboard mounts it, so the file was deliberately not deleted
-// with the entry, and `tools/ship.py`'s deletion gate would have refused anyway.
+// tab below for the reasoning. The component file is GONE too, later the same
+// day: the owner generalised the removal to every dashboard, which took the
+// contractor mount with it, and an unreachable file is deleted rather than left
+// for a doc to vouch for. The two RPCs it read survive — see docs/open-queued.md.
 import { jobIsLive } from "@/lib/jobStage";
 import { DASH_NAV_EVENT, readDashNavFromUrl, clearDashNavFromUrl, type DashNavDetail } from "@/lib/notificationRoutes";
 import PriceGrade from "@/components/PriceGrade";
@@ -2778,7 +2779,7 @@ export default function ClientDashboard() {
               jobs — the most occasional control there was — and it was sitting
               in the most valuable row of the screen. See the Account tab below
               for the write-up; there is no `rewindOpen` state on this page any
-              more and no <FreddyRewind> mount.
+              more, no mount for it, and as of the same day no component either.
 
               If a future standalone/mobile pass needs a header row back, the
               component is still there — import PassTop and give it a `lead`. */}
@@ -3054,8 +3055,8 @@ export default function ClientDashboard() {
                 that area, honestly might as well remove it and save it for a
                 year end review we send out near new years."
 
-                That first sentence is a real defect — <FreddyRewind> renders a
-                full-bleed overlay with its own scrim, and opening it from a row
+                That first sentence is a real defect — the overlay was full-bleed
+                with its own scrim, and opening it from a row
                 part-way down a long Account tab left the page scrolled where it
                 was, so the scrim dimmed everything and the content sat below the
                 fold. Fixing it would have been a scroll-lock and a scroll-to-
@@ -3069,11 +3070,19 @@ export default function ClientDashboard() {
                 most honest form of "only when they need it" is sometimes not a
                 hidden control but no control.
 
-                ⚠️ `src/components/FreddyRewind.tsx` SURVIVES — ContractorDashboard
-                still mounts it (`mode="contractor"`), so this removal is the
-                client entry only, not the feature. Do not delete the file; the
-                `mode` prop is what the email build should read for the client
-                copy when it is written. */}
+                ⚠️ This paragraph said the component SURVIVED because the
+                contractor dashboard still mounted it. That was true for a few
+                hours. The owner then said: "take the rewind off of all
+                dashboards and only keep it as a email and share token when
+                someone has passed a certain threshold of jobs." That removed the
+                last mount, and the component was deleted in the same ship —
+                unreachable from src/main.tsx is the test, not whether a comment
+                vouches for it. **What the email build inherits is the two RPCs,
+                not the component**: `get_client_rewind` / `get_contractor_rewind`
+                are live with no UI reader at all now, and the 1080×1350 canvas
+                share card is recoverable from git history. The threshold, the
+                send trigger and whether the share link is public are three
+                decisions the owner still owes — see docs/open-queued.md. */}
 
             <SettingsPanel role="client" />
           </>

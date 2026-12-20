@@ -60,8 +60,11 @@ THE TEN CHECKS
     THE 18 THAT REMAIN ARE PERMANENT, and listing them is cheaper than
     rediscovering it: 9 custom-property declarations in main.tsx (a var() inside
     a --ff-* declaration is the .ff-on-dark alias trap, and check_tokens.py
-    fails on it), 4 canvas fillStyle assignments in FreddyRewind (canvas 2D does
-    not resolve custom properties at all), 3 in ui/Mark.tsx (a logo is a fixed
+    fails on it), 4 canvas fillStyle assignments in FreddyRewind -- canvas 2D
+    does not resolve custom properties at all, though ⚠️ THAT GROUP IS LEAVING:
+    FreddyRewind is deleted as of 2026-12-19 and the four go with it, see the
+    BASELINE note for why the drop to 13 lands one ship later -- 3 in
+    ui/Mark.tsx (a logo is a fixed
     asset -- see its docstring; its navy and ink are literals too, so
     tokenising only the orange would leave the mark half-themed), and 2 inside
     ClientDashboard's standalone <!doctype html> receipt string, which has no
@@ -311,6 +314,23 @@ SRC = "src"
 # with document.write() has no :root, so var(--ff-c10) resolves to NOTHING
 # there -- the old receipt's "border-top:2px solid var(--ff-bg)" drew no line
 # at all for exactly that reason. A print document must use hex.
+#
+# ⚠️ 17 -> 13 IS OWED, AND IS DELIBERATELY NOT TAKEN IN THIS SHIP (2026-12-19).
+# src/components/FreddyRewind.tsx is being DELETED in the same ship that this
+# line is being read for, and it holds 4 of the 17 (the canvas ctx.fillStyle
+# group, counted and listed: lines 104, 120, 133, 135). It cannot be taken here
+# because of an ORDERING fact worth knowing before the next deletion: tools/
+# ship.py runs check_style_guards() -> mod.check(REPO) against the WORKING TREE
+# at preflight, while the `git rm` it emits runs later, on the owner's machine.
+# So for the length of this one ship the file is still on disk and still counts;
+# a baseline of 13 would refuse the very ship that earns it.
+#
+# The window is one ship and the direction is safe -- 17 against a tree holding
+# 13 is LOOSE, never false -- but a loose ratchet is how 971 happened, so this
+# is not left to memory: it is also an item in docs/open-queued.md, and the
+# next ship to touch src/ should drop this to 13 and strike the canvas group
+# from the docstring list above. **Generalise it: deleting a file that holds
+# ratcheted literals is a TWO-SHIP operation, the delete then the drop.**
 BASELINE = 17
 
 ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)

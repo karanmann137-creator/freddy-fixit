@@ -304,9 +304,32 @@ scroll-lock plus scroll-to-top, and it applies to any overlay opened from a long
 second half is the better answer, and it is this rule taken to its conclusion: **the most
 honest form of "only when they need it" is sometimes not a hidden control but no control.** A
 retrospective is relevant one week in fifty-two; email arrives on the week it is relevant and
-costs nothing the other fifty-one. `src/components/FreddyRewind.tsx` survives unchanged
-because ContractorDashboard still mounts it, and `get_client_rewind()` survives with no UI
-reader — the email build is its next caller.
+costs nothing the other fifty-one.
+
+**Hours later the owner generalised it himself, and the generalisation is the more useful
+rule:** *"take the rewind off of all dashboards and only keep it as a email and share token
+when someone has passed a certain threshold of jobs."* So the contractor entry went too — a
+star button in the top-right of the Earnings "This week" card — and with it the last mount,
+which under the import-graph rule means `src/components/FreddyRewind.tsx` was **deleted**, not
+left unmounted. Two further things came out of that and both generalise past this feature:
+
+- **A layout container that exists to position a control is part of that control.** The
+  contractor button sat in a `display:flex; justify-content:space-between; flex-wrap:wrap` row
+  whose only other child was the week's earnings. Removing the button and keeping the row
+  leaves `space-between` distributing one item, and on a 380px phone a wrapping flex row still
+  reserves its own line — a card with a shape nobody chose. Delete the frame with the picture.
+- **Deleting a file that holds ratcheted literals is a TWO-SHIP operation.** `FreddyRewind`
+  held 4 of `check_ux.py`'s 17 raw-orange literals (the canvas `ctx.fillStyle` group, which is
+  permanent *because* it is canvas). `tools/ship.py` runs the style checkers against the
+  working tree at **preflight**, while the `git rm` it emits runs later on the owner's machine
+  — so a baseline of 13 would refuse the very ship that earns it. Ship the delete at 17, drop
+  to 13 next. Loose is safe; false is not.
+
+The two RPCs survive with no UI reader at all now — `get_contractor_rewind()` and
+`get_client_rewind()` are the data source the email build calls, and the 1080×1350 canvas
+share card is recoverable from git history. **The email is NOT built**, on the count rather
+than on taste: one completed job exists on the platform, so every threshold above zero has
+zero recipients. See `docs/open-queued.md`.
 
 ## Miller's Law and Serial Position — one mechanism, two laws
 

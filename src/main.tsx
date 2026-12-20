@@ -355,10 +355,18 @@ style.textContent = `
 
      ⚠️ This comment said "nothing currently applies .ff-anchor, so that
      half of the selector is dormant" until 2026-11-08, and by then it was
-     FALSE in two places: ui/Pass.tsx applies it (via its forceNavy prop,
-     default true) and components/FreddyRewind.tsx applies it. Both are the case
-     the modifier was kept for and both are correct; the comment was just
-     never revisited. Read it as live, and grep before claiming otherwise.
+     FALSE in two places: ui/Pass.tsx applied it (via its forceNavy prop,
+     default true) and the Freddy Rewind overlay applied it. Both were the
+     case the modifier was kept for and both were correct; the comment was
+     just never revisited.
+
+     2026-12-19: ONE applier left — ui/Pass.tsx. Freddy Rewind was removed
+     from both dashboards by owner instruction and, being unreachable from
+     src/main.tsx, the file was deleted rather than left unmounted. The
+     selector is therefore live but single-use, which is the state it is
+     likeliest to be wrongly called dormant in again. Grep before claiming
+     otherwise, in either direction — this line has now been wrong twice,
+     once in each direction, and never because the code was unclear.
 
      What it is FOR, stated positively so the next use can be judged: a
      subtree whose contents are painted light-on-dark with literals rather

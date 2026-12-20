@@ -10,7 +10,10 @@ import type { JobExpense } from "@/components/JobExpenses";
 export default function ContractorEarningsTab(props: {
   earn: any;
   s: { jobCard: { background: string; border: string; borderRadius: string; padding: string; marginBottom: string; cursor: string; }; btn: { minHeight: string; padding: string; background: string; border: string; borderRadius: string; color: string; fontFamily: string; fontSize: string; letterSpacing: string; cursor: string; }; primaryBtn: { minHeight: string; padding: string; background: string; color: string; border: string; borderRadius: string; boxShadow: string; fontFamily: string; fontSize: string; letterSpacing: string; cursor: string; }; earnCard: { background: string; border: string; borderRadius: string; padding: string; textAlign: "center"; }; chip: { padding: string; background: string; border: string; borderRadius: string; fontSize: string; color: string; display: string; margin: string; }; };
-  setRewindOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+  // No `setRewindOpen` (2026-12-19) — the My Rewind button this tab owned is
+  // gone, so the prop went with it rather than lingering as a setter nothing
+  // calls. `noUnusedLocals` would not have caught an unused PROP; a prop whose
+  // only consumer has been deleted is invisible to typecheck on both sides.
   goalInput: string;
   setGoalInput: import("react").Dispatch<import("react").SetStateAction<string>>;
   savingGoal: boolean;
@@ -33,7 +36,7 @@ export default function ContractorEarningsTab(props: {
   openEarningsSummary: (year: number) => void;
   payoutYears: () => number[];
 }) {
-  const { earn, s, setRewindOpen, goalInput, setGoalInput, savingGoal, saveGoal, totalEarned, contractor, myJobs, streak, respMins, expensesFailed, expenses, awaitingTotal, awaitingJobs, stripeNeeds, busyStripe, setupPayouts, exportPayoutsCsv, netPayout, openPayoutStatement, openEarningsSummary, payoutYears } = props;
+  const { earn, s, goalInput, setGoalInput, savingGoal, saveGoal, totalEarned, contractor, myJobs, streak, respMins, expensesFailed, expenses, awaitingTotal, awaitingJobs, stripeNeeds, busyStripe, setupPayouts, exportPayoutsCsv, netPayout, openPayoutStatement, openEarningsSummary, payoutYears } = props;
   return (
     (
           <div>
@@ -45,15 +48,23 @@ export default function ContractorEarningsTab(props: {
               const peak = Math.max(1, ...trend.map((t: any) => Number(t.amount || 0)));
               return (
                 <DashCard style={{ marginBottom:"1.5rem", background:"linear-gradient(135deg, rgba(var(--ff-accent-rgb), .10), rgba(var(--ff-fg),.03))", borderColor:"rgba(var(--ff-accent-rgb), .3)" }}>
-                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:".75rem", flexWrap:"wrap" as const }}>
-                    <div>
-                      <div style={{ fontSize:".72rem", textTransform:"uppercase", letterSpacing:".1em", color:"rgba(var(--ff-muted), .5)" }}>This week</div>
-                      <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"clamp(2rem,8vw,2.6rem)", letterSpacing:".02em", color:"var(--ff-c10)", lineHeight:1.05 }}>${week.toFixed(0)}</div>
-                      <div style={{ fontSize:".78rem", color:"rgba(var(--ff-muted), .6)" }}>{earn.jobs_this_week || 0} job{(earn.jobs_this_week===1)?"":"s"} paid out this week</div>
-                    </div>
-                    <button style={{ ...s.btn, display:"inline-flex", alignItems:"center", gap:".4rem", background:"rgba(var(--ff-accent-rgb), .9)", color:"#fff", border:"none" }} onClick={() => setRewindOpen(true)}>
-                      <Ic name="star" size={13} />My Rewind
-                    </button>
+                  {/* The "My Rewind" star button stood here, in the top-right of
+                      this card, until 2026-12-19. It is gone from BOTH dashboards
+                      now, by owner instruction, and the year-in-review becomes an
+                      email with a share link instead — see docs/open-queued.md.
+
+                      The wrapping flex row went with it: it existed only to push
+                      the button to the far end of this header, so with one child
+                      left it was `justify-content: space-between` over nothing.
+                      **A layout container that exists to position a control is
+                      part of that control** — leaving it behind is how a card ends
+                      up with a shape nobody chose, and on a 380px phone a
+                      `flex-wrap` row with one item still reserves its own line.
+                      Delete the frame with the picture. */}
+                  <div>
+                    <div style={{ fontSize:".72rem", textTransform:"uppercase", letterSpacing:".1em", color:"rgba(var(--ff-muted), .5)" }}>This week</div>
+                    <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"clamp(2rem,8vw,2.6rem)", letterSpacing:".02em", color:"var(--ff-c10)", lineHeight:1.05 }}>${week.toFixed(0)}</div>
+                    <div style={{ fontSize:".78rem", color:"rgba(var(--ff-muted), .6)" }}>{earn.jobs_this_week || 0} job{(earn.jobs_this_week===1)?"":"s"} paid out this week</div>
                   </div>
 
                   <div style={{ marginTop:"1.1rem" }}>
