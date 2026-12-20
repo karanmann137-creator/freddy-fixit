@@ -23,6 +23,8 @@ import ConfirmDialog, { type ConfirmState } from "@/components/ConfirmDialog";
 import ProfileCompletionModal from "@/components/ProfileCompletionModal";
 import ProfileCompleteCelebration from "@/components/ProfileCompleteCelebration";
 import DashboardSidebar, { type SidebarItem } from "@/components/DashboardSidebar";
+import DashboardBottomBar, { type BottomNavItem } from "@/components/DashboardBottomBar";
+import { useNarrow } from "@/lib/useNarrow";
 import RequestHelpModal from "@/components/RequestHelpModal";
 import { jobCode } from "@/lib/jobCode";
 import { openDocument, money, docDate, type DocLine, type DocBlock } from "@/lib/printDoc";
@@ -78,12 +80,63 @@ const CONTRACTOR_NAV: SidebarItem[] = [
  * JobsCalendar buckets by that field, so a pro with assigned-but-unscheduled
  * work would still get an empty grid.
  */
-function visibleNav(opts: { scheduled: number; earned: number; reviews: number }): SidebarItem[] {
+type NavCounts = { scheduled: number; earned: number; reviews: number };
+
+function visibleNav(opts: NavCounts): SidebarItem[] {
   const show = new Set<string>(["jobs", "available", "messages", "profile"]);
   if (opts.scheduled > 0) show.add("calendar");
   if (opts.earned > 0)    show.add("earnings");
   if (opts.reviews > 0)   show.add("reviews");
   return CONTRACTOR_NAV.filter(it => show.has(String(it.key)));
+}
+
+/**
+ * The same nav, shaped for a phone's bottom bar (owner, 2026-12-19).
+ *
+ * Asked which two tabs sit beside Account, the owner picked **My Jobs and
+ * Available Jobs** — "work they're paid for stays one tap away" — so Messages
+ * re-parents under Account here, where on the client side it stayed top-level.
+ * That asymmetry is deliberate and is the one thing to not quietly "fix": a
+ * client opens this dashboard to watch one request they already posted, and a
+ * contractor opens it to find the next job. Available Jobs IS the contractor's
+ * reason to be here.
+ *
+ * ⚠️ THIS IS A VIEW OF `visibleNav()`, NOT A SECOND OPINION ABOUT IT — the same
+ * rule as the client side. Hide-until-needed filtering happens once, upstream;
+ * this function only re-parents what survived. Deciding here which children to
+ * show would give the phone and the desktop two different answers to "has this
+ * pro earned an Earnings tab", and the wrong one would be the one nobody is
+ * looking at.
+ *
+ * Account therefore holds between two and five children: Messages and Profile
+ * always, plus Calendar, Earnings and Reviews as the pro earns them. **Five
+ * children plus Back is the most crowded this bar gets anywhere on the platform**
+ * (the client's Account tops out at four) — 72px of fixed Back leaves ~62px a
+ * cell on a 380px screen, which the cell's `textOverflow:ellipsis` survives but
+ * does not flatter. It is shipped at five rather than pre-emptively re-grouped
+ * because only a pro with scheduled work, earnings AND reviews ever sees it, and
+ * on this platform that is nobody yet; check it on a real phone before adding a
+ * sixth, and if it needs splitting, split by MEANING (money vs. account) rather
+ * than by count.
+ *
+ * Messages' unread count rides up to the Account parent, which is why the badge
+ * is applied at the mount site rather than here. A count that only appears once
+ * you are already inside the drawer answers a question nobody asked.
+ */
+function phoneNav(opts: NavCounts): BottomNavItem[] {
+  const vis = visibleNav(opts);
+  const has = (k: string) => vis.some(it => String(it.key) === k);
+  const INSIDE_ACCOUNT = ["messages", "calendar", "earnings", "reviews", "profile"];
+  const pick = (k: string): BottomNavItem | null => {
+    const it = CONTRACTOR_NAV.find(n => String(n.key) === k);
+    return it ? { key: String(it.key), label: String(it.label), icon: it.icon as IconName } : null;
+  };
+  const kids = INSIDE_ACCOUNT.filter(has).map(pick).filter(Boolean) as BottomNavItem[];
+  const top: BottomNavItem[] = [];
+  const jobs = pick("jobs"); if (jobs) top.push({ ...jobs, label: "My Jobs" });
+  const avail = pick("available"); if (avail) top.push({ ...avail, label: "Available" });
+  top.push({ key: "profile", label: "Account", icon: "user", children: kids });
+  return top;
 }
 
 // Pipeline-stage matchers — single source shared by the workflow strip counters
@@ -325,6 +378,9 @@ export default function ContractorDashboard() {
   // `rewindOpen` is gone (2026-12-19) — see the missing Freddy Rewind import at
   // the top of this file. Neither dashboard holds this state any more.
   const [loadError, setLoadError]     = useState(false);
+  // The ONE chrome breakpoint (src/lib/useNarrow.ts) — decides sidebar vs.
+  // bottom bar, and nothing else. Layout inside a card belongs in a clamp().
+  const narrow = useNarrow();
   const [toast, setToast]             = useState<{ kind:"err"|"ok"; text:string }|null>(null);
   const toastTimer = useRef<number | null>(null);
   const notify = (text: string, kind: "err" | "ok" = "err") => {
@@ -1371,6 +1427,25 @@ export default function ContractorDashboard() {
 
   const totalEarned = Number(contractor?.total_earned ?? 0);
 
+  /**
+   * The counts the nav filters on, computed ONCE and read by both the sidebar
+   * and the bottom bar.
+   *
+   * Spelled as a single value on purpose: `phoneNav()` is documented as a view
+   * of `visibleNav()` rather than a second opinion about it, and that guarantee
+   * is worth nothing if the two are handed different numbers. The client side
+   * reached the same shape (`navCounts`) for the same reason.
+   *
+   * Calendar keys on a job with a `scheduled_at`, not on having any job at all —
+   * JobsCalendar buckets by that field, so a pro with assigned-but-unscheduled
+   * work would otherwise get an empty grid.
+   */
+  const navCounts: NavCounts = {
+    scheduled: myJobs.filter((j: any) => j.scheduled_at && j.status !== "cancelled").length,
+    earned: totalEarned,
+    reviews: myReviews.length,
+  };
+
   const saveGoal = async () => {
     setSavingGoal(true);
     const g = Number(goalInput) || 0;
@@ -1749,9 +1824,16 @@ export default function ContractorDashboard() {
   // strip and content column land where the real ones are about to, so nothing
   // jumps when the data arrives. DashboardSkeleton renders NOTHING for its
   // first 120ms, so a warm load still looks instant.
+  //
+  // `bottomNav` (2026-12-19) is not cosmetic: railWidth() reserves a 56px rail
+  // on a phone WITHOUT it, and this page no longer renders one — the bottom bar
+  // replaced it in the same ship. Omitting the prop would slide the content
+  // column 56px sideways the instant real data arrived, which is the one jolt
+  // this whole component exists to prevent. The client side has passed it since
+  // its own bottom bar landed; the two are now in step.
   if (loading) return (
     <DashShell>
-      <DashboardSkeleton />
+      <DashboardSkeleton bottomNav />
     </DashShell>
   );
 
@@ -2034,12 +2116,14 @@ export default function ContractorDashboard() {
           breakpoint or the user's text size moved it. */}
       <div style={{ height: "var(--ff-topnav-h)" }} />
       <div style={{ display:"flex", alignItems:"flex-start" as const }}>
+        {/* ⚠️ On a phone the sidebar is NOT rendered at all — the bottom bar at
+            the end of this shell replaces it, and with it the ☰ menu button the
+            owner asked to be rid of. `DashboardSidebar` itself is untouched:
+            Admin still shares it, and changing its narrow behaviour would move
+            that dashboard's chrome in a ship that names only the contractor. */}
+        {!narrow && (
         <DashboardSidebar
-          items={visibleNav({
-            scheduled: myJobs.filter((j: any) => j.scheduled_at && j.status !== "cancelled").length,
-            earned: totalEarned,
-            reviews: myReviews.length,
-          }).map(it => {
+          items={visibleNav(navCounts).map(it => {
             if (it.key === "available" && contractor?.status === "active" && availableJobs.length > 0) return { ...it, badge: availableJobs.length };
             if (it.key === "messages" && msgUnread > 0) return { ...it, badge: msgUnread };
             return it;
@@ -2048,6 +2132,7 @@ export default function ContractorDashboard() {
           onSelect={(k) => setActiveTab(k as any)}
           title="Dashboard"
         />
+        )}
         <div style={{ flex:1, minWidth:0 }}>
 
       {/* ── The Pass ───────────────────────────────────────────────────────────
@@ -2868,8 +2953,39 @@ export default function ContractorDashboard() {
         {activeTab === "reviews" && <ContractorReviewsTab myReviews={myReviews} s={s} />}
 
       </DashContent>
+        {/* Clears the fixed bottom bar. Measured, not assumed: the morphed state
+            is taller, and the coarse-pointer font floor can wrap a label. A
+            hardcoded rem here is the same stale-constant bug the top nav had. */}
+        {narrow && <div aria-hidden="true" style={{ height: "calc(var(--ff-botnav-h, 0px) + 1rem)" }} />}
         </div>
       </div>
+
+      {/* The phone nav.
+          No `primary` here, and the omission is a decision rather than a gap.
+          The client bar's centre control posts a request — the one thing that
+          whole surface exists for. A contractor has no global create action:
+          the equivalent move is placing a bid, which belongs to a specific job
+          and is already the primary control inside that job's card. Inventing a
+          centre button to fill the slot would mean inventing a destination for
+          it, and an accent-filled control that merely navigates is the "space
+          spent on nothing" the owner asked us to stop spending. Consequence
+          worth knowing: the top-level state has NO accent-filled control, so
+          Back remains the only one on the whole bar — which is stronger Von
+          Restorff than the client side gets, not weaker. */}
+      {narrow && (
+        <DashboardBottomBar
+          items={phoneNav(navCounts).map(it => {
+            if (it.key === "available" && contractor?.status === "active" && availableJobs.length > 0) return { ...it, badge: availableJobs.length };
+            // Unread rides up to the Account parent because Messages lives
+            // inside it on this side. A count you can only see once you are
+            // already in the drawer answers a question nobody asked.
+            if (it.key === "profile" && msgUnread > 0) return { ...it, badge: msgUnread };
+            return it;
+          })}
+          active={activeTab}
+          onSelect={(k) => setActiveTab(k as any)}
+        />
+      )}
 
       {bidChat && profile && (
         <BidChat

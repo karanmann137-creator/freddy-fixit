@@ -161,7 +161,9 @@ export function StalledNotice({ after = 12000 }: { after?: number }) {
  * moved one of them.
  *
  * `bottomNav` is for a dashboard that renders a bottom bar on a phone instead
- * of a rail (the client, since 2026-12-19). "0px" rather than a skipped render
+ * of a rail (the client and the contractor, both since 2026-12-19 -- which
+ * leaves Admin as the only caller that still wants the 56px rail, so do not
+ * read a `false` here as "nobody does this any more"). "0px" rather than a skipped render
  * so there is ONE answer to "how wide is the rail" -- a second boolean beside
  * this string is how the shell and the page start disagreeing.
  */

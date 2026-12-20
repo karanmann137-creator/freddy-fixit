@@ -211,6 +211,24 @@ INVARIANTS = {
         # stage plan and marking a stage complete. See the ClientDashboard
         # entry for why the absence is invisible.
         "<MilestonePanel",
+        # 2026-12-19: the contractor's ENTIRE navigation on a phone, the same
+        # breakpoint-invisible shape as the client's entry above -- the sidebar
+        # is rendered only when `!narrow`, so losing this leaves a phone with no
+        # nav at all. Two things make it WORSE on this side than on the client's,
+        # and both are reasons the needle is not redundant with that one:
+        #
+        #   1. Messages lives INSIDE the Account parent here, not top-level, so
+        #      this mount is also the pro's only route to a client conversation
+        #      on a phone. A pro who cannot answer a message loses the job.
+        #   2. `<DashboardSkeleton bottomNav />` is in the loading branch of this
+        #      same file. Drop the bar and the skeleton still reserves no rail,
+        #      so the loading shell and the loaded page AGREE about a chrome
+        #      neither of them has -- the shell stops being the tell.
+        #
+        # Deliberately the same needle string as the client's so a grep for
+        # "<DashboardBottomBar" finds both call sites and this table's two
+        # entries at once; the per-file dict is what keeps them independent.
+        "<DashboardBottomBar",
     ],
     "src/pages/AdminDashboard.tsx": [
         "<ContractPanel", "<DashShell",

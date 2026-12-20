@@ -57,19 +57,19 @@ THE TEN CHECKS
     refusal category is large, check whether it is one mechanism before
     accepting it as N judgement calls.
 
-    THE 18 THAT REMAIN ARE PERMANENT, and listing them is cheaper than
+    THE 13 THAT REMAIN ARE PERMANENT, and listing them is cheaper than
     rediscovering it: 9 custom-property declarations in main.tsx (a var() inside
     a --ff-* declaration is the .ff-on-dark alias trap, and check_tokens.py
-    fails on it), 4 canvas fillStyle assignments in FreddyRewind -- canvas 2D
-    does not resolve custom properties at all, though ⚠️ THAT GROUP IS LEAVING:
-    FreddyRewind is deleted as of 2026-12-19 and the four go with it, see the
-    BASELINE note for why the drop to 13 lands one ship later -- 3 in
-    ui/Mark.tsx (a logo is a fixed
+    fails on it), 3 in ui/Mark.tsx (a logo is a fixed
     asset -- see its docstring; its navy and ink are literals too, so
-    tokenising only the orange would leave the mark half-themed), and 2 inside
-    ClientDashboard's standalone <!doctype html> receipt string, which has no
-    :root for a var() to resolve against. So 18 is the floor unless one of those
-    four facts changes. Run that script to see the live list with a reason per
+    tokenising only the orange would leave the mark half-themed), and 1 in
+    src/lib/printDoc.ts (DOC_ACCENT -- a document opened with document.write()
+    has no :root, so a var() there resolves to nothing). So 13 is the floor
+    unless one of those three facts changes. A FOURTH group -- 4 canvas
+    fillStyle assignments, canvas 2D not resolving custom properties at all --
+    left with the Freddy Rewind overlay on 2026-12-19, and ClientDashboard's 2
+    hand-rolled receipt literals left when printDoc.ts replaced them with the
+    one above. Run that script to see the live list with a reason per
     site; it is idempotent and safe to re-run.
 
 (2) THE SHARED FOCUS RULE MUST EXIST. src/components/ui/uiStyles.ts is the one
@@ -315,23 +315,21 @@ SRC = "src"
 # there -- the old receipt's "border-top:2px solid var(--ff-bg)" drew no line
 # at all for exactly that reason. A print document must use hex.
 #
-# ⚠️ 17 -> 13 IS OWED, AND IS DELIBERATELY NOT TAKEN IN THIS SHIP (2026-12-19).
-# src/components/FreddyRewind.tsx is being DELETED in the same ship that this
-# line is being read for, and it holds 4 of the 17 (the canvas ctx.fillStyle
-# group, counted and listed: lines 104, 120, 133, 135). It cannot be taken here
-# because of an ORDERING fact worth knowing before the next deletion: tools/
-# ship.py runs check_style_guards() -> mod.check(REPO) against the WORKING TREE
-# at preflight, while the `git rm` it emits runs later, on the owner's machine.
-# So for the length of this one ship the file is still on disk and still counts;
-# a baseline of 13 would refuse the very ship that earns it.
-#
-# The window is one ship and the direction is safe -- 17 against a tree holding
-# 13 is LOOSE, never false -- but a loose ratchet is how 971 happened, so this
-# is not left to memory: it is also an item in docs/open-queued.md, and the
-# next ship to touch src/ should drop this to 13 and strike the canvas group
-# from the docstring list above. **Generalise it: deleting a file that holds
-# ratcheted literals is a TWO-SHIP operation, the delete then the drop.**
-BASELINE = 17
+# 17 -> 13 on 2026-12-19, the ship AFTER the one that earned it, which is the
+# point of recording this rather than just editing the number. The Freddy Rewind
+# overlay held 4 of the 17 (the canvas ctx.fillStyle group) and was deleted the
+# previous ship, but the drop could not ride along: tools/ship.py runs
+# check_style_guards() -> mod.check(REPO) against the WORKING TREE at preflight,
+# while the `git rm` it emits runs later, on the owner's machine. For the length
+# of that one ship the file was still on disk and still counted, so a baseline of
+# 13 would have refused the very ship that earned it. The window was one ship and
+# the direction was safe -- 17 against a tree holding 13 is LOOSE, never false --
+# but a loose ratchet is how 971 happened, so it was carried as an item in
+# docs/open-queued.md rather than in anyone's memory, and is now closed.
+# **Generalise it: deleting a file that holds ratcheted literals is a TWO-SHIP
+# operation, the delete then the drop, and the second ship is the one that
+# forgets.** 13 is the floor again on the four remaining permanent groups.
+BASELINE = 13
 
 ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 
