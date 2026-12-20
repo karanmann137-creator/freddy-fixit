@@ -6,7 +6,7 @@ import { Ic, type IconName } from "@/components/Ic";
 // (`ensureUiStyles` is deliberately NOT imported here — uiStyles.ts calls it at
 // module scope, so importing any primitive injects the stylesheet.)
 import {
-  Pass, PassTop, IconButton,
+  Pass,
   StateLine, type State,
   Hero, HeroSub, PassMeta, PassMetaItem,
   JobSwitcher,
@@ -61,7 +61,6 @@ import { sendContractCopy, CONTRACT_COPY_FAILED } from "@/lib/contractCopy";
 import ConfirmDialog, { type ConfirmState } from "@/components/ConfirmDialog";
 import ProfileCompletionModal from "@/components/ProfileCompletionModal";
 import FreddyRewind from "@/components/FreddyRewind";
-import { respText } from "@/lib/respTime";
 import { jobIsLive } from "@/lib/jobStage";
 import { DASH_NAV_EVENT, readDashNavFromUrl, clearDashNavFromUrl, type DashNavDetail } from "@/lib/notificationRoutes";
 import PriceGrade from "@/components/PriceGrade";
@@ -238,7 +237,6 @@ export default function ClientDashboard() {
   const [ratingForm, setRatingForm] = useState<{ price:number; experience:number; result:number; comment:string }>({ price:8, experience:8, result:8, comment:"" });
   const [clientBids, setClientBids] = useState<any[]>([]);
   const [bidNames, setBidNames] = useState<Record<string,string>>({});
-  const [bidResp, setBidResp] = useState<Record<string,number>>({}); // contractor_id -> median first-response minutes
   const [bidMatch, setBidMatch] = useState<Record<string,any>>({}); // contractor_id -> smart-match score + signals
   const [bidGrade, setBidGrade] = useState<Record<string,string>>({}); // contractor_id -> A+/A/A- price grade
   const [bidPhoto, setBidPhoto] = useState<Record<string,string>>({}); // contractor_id -> profile photo URL
@@ -1918,11 +1916,6 @@ export default function ClientDashboard() {
             setBidGrade(g);
             setBidPhoto(ph);
             setBidVerif(vf);
-            // Speed-to-lead: median first-response time per bidding pro (badge on the bid card).
-            const { data: rs } = await supabase.rpc("contractor_response_stats", { p_ids: ids });
-            const rm: Record<string,number> = {};
-            ((rs ?? []) as any[]).forEach((r: any) => { rm[r.contractor_id] = Number(r.median_minutes); });
-            setBidResp(rm);
             // Smart match: score each bidding pro on rating, jobs done, speed and area fit.
             const { data: ms } = await supabase.rpc("get_match_scores", { p_request_id: ar.id });
             const mm: Record<string,any> = {};
@@ -2358,9 +2351,21 @@ export default function ClientDashboard() {
     const proName = contractor?.first_name || "Your pro";
     const money = (v: any) => "$" + Number(v ?? 0).toLocaleString("en-CA", { maximumFractionDigits: 0 });
 
-    // 1. Something is on the client. The hero is the top attention row's own
-    //    short headline, so the pass and the first row of the card are the
-    //    same fact worded for two reading distances.
+    // 1. Something is on the client. The pass now OWNS the top attention row
+    //    outright — hero, sentence and button — and the card below renders
+    //    `attnRows.slice(1)`.
+    //
+    //    ⚠️ It used to render `attnRows[0].hero` here AND the same row again as
+    //    the first <Row> of the attention card, with `title={a.hero}` — the
+    //    identical string, twice, about 200px apart, which is the "a lot of
+    //    repeating information" the owner reported on 2026-12-19. The old
+    //    arrangement also left the pass stating a problem with the button to
+    //    fix it somewhere further down the page.
+    //
+    //    `sub` takes the row's `text`, NOT a count of the others, because on a
+    //    money row the DOLLAR FIGURE lives in `text` and not in `hero` (see the
+    //    balance row in attnRows). Dropping `text` here would have published a
+    //    balance-due headline with no amount anywhere on the band.
     if (attnRows.length > 0) {
       const meta: { label: string; value: string; accent?: boolean }[] = [];
       if (contractor) meta.push({ label: "YOUR PRO", value: proName });
@@ -2369,9 +2374,7 @@ export default function ClientDashboard() {
         state: "turn" as State,
         label: "YOUR TURN",
         hero: attnRows[0].hero,
-        sub: attnRows.length > 1
-          ? (attnRows.length - 1) + " other thing" + (attnRows.length === 2 ? "" : "s") + " below needs you too."
-          : undefined,
+        sub: attnRows[0].text,
         meta,
       };
     }
@@ -2473,6 +2476,16 @@ export default function ClientDashboard() {
     past: requests.filter(r => r.status === "completed" || r.status === "cancelled").length,
   };
   const navItems = visibleNav(navCounts);
+
+  // ONE handler for an attention row's button. The pass renders row 0 and the
+  // card renders the rest, so without this there would be two copies of "what
+  // does pressing an attention row do" — and the pass's copy would be the one
+  // nobody remembers to update, because it looks like part of the header.
+  const runAttn = (a: (typeof attnRows)[number]) => {
+    setActiveTab("requests");
+    if (!a.ownsScroll) window.scrollTo({ top: 0, behavior: "smooth" });
+    a.onClick?.();
+  };
   return (
     <DashShell>
       {toast && (
@@ -2514,27 +2527,45 @@ export default function ClientDashboard() {
           inside resolves through tokens. Don't hard-code a hex in here and take
           that switch away.
 
-          The wrapper exists only to carry the outer radius + lift and to clip
-          the pass's own corners; it holds no colour of its own. */}
-      <div id={REQ_SWITCH_ANCHOR} style={{ margin:"0 var(--ff-s4) var(--ff-s5)", borderRadius:"var(--ff-r4)", overflow:"hidden", boxShadow:"var(--ff-lift-3)", scrollMarginTop:"5.5rem" }}>
+          The inner wrapper exists only to carry the outer radius + lift and to
+          clip the pass's own corners; it holds no colour of its own.
+
+          ── Why there are TWO wrappers (2026-12-19) ─────────────────────────
+          The outer one matches `.ffd-col` — same `max-width: 45.5rem`, same
+          `margin: 0 auto`, same `clamp(1rem, 4vw, 1.5rem)` side padding. It
+          used to be a flat `margin: 0 var(--ff-s4)`, so on a desktop the pass
+          ran nearly edge-to-edge while every sheet under it sat in a centred
+          45.5rem column: two different page widths stacked, which is half of
+          what the owner reported as "cluttered on desktop". If `.ffd-col`'s
+          width in uiStyles.ts ever moves, THIS HAS TO MOVE WITH IT — the two
+          numbers are a pair and nothing checks them against each other.
+
+          ⚠️ It also carries NO bottom margin, deliberately. It used to end in
+          `var(--ff-s5)`, which stacked on top of `.ffd-col`'s own top padding
+          for 36–44px of dead air between the pass and the first request — the
+          "too much space between seeing the jobs they posted and the top".
+          The column's padding is the whole gap now; don't re-add a margin
+          here, add it there if it is ever genuinely too tight. */}
+      <div style={{ maxWidth:"45.5rem", margin:"0 auto", padding:"0 clamp(1rem, 4vw, 1.5rem)", boxSizing:"border-box" as const }}>
+      <div id={REQ_SWITCH_ANCHOR} style={{ borderRadius:"var(--ff-r4)", overflow:"hidden", boxShadow:"var(--ff-lift-3)", scrollMarginTop:"5.5rem" }}>
         <Pass>
-          {/* `lead` replaces the mark + wordmark. The dashboards render under
-              the global TopNav, which already carries the logo — a pass with its
-              own mark puts two logos ~60px apart, which reads as a layout bug.
-              See Pass.tsx. */}
-          <PassTop lead={<span className="ffu-wordmark">{profile?.first_name ? "HI, " + String(profile.first_name).toUpperCase() : "WELCOME BACK"}</span>}>
-            {/* Rewind is a year-in-review of jobs you've had done. For a client
-                on day one it opens on an empty retrospective, which is a worse
-                first impression than not offering it — so it appears once there
-                is something to look back on. Demoted from a worded button to an
-                icon because it is a nicety, and it was sitting at the same
-                visual weight as "+ New Request". */}
-            {requests.some(r => r.status === "completed") && (
-              <IconButton label="My Rewind — your year in jobs" onClick={() => setRewindOpen(true)}>
-                <Ic name="star" size={16} />
-              </IconButton>
-            )}
-          </PassTop>
+          {/* ⚠️ THERE IS NO <PassTop> HERE ANY MORE (2026-12-19), and its two
+              occupants went in opposite directions.
+
+              The greeting ("HI, KARAN") was the top row of the band and bought
+              nothing: the TopNav above it already carries the account, so the
+              name was the third piece of repeated chrome in 60px of screen,
+              and the row cost a whole `var(--ff-s5)` of margin above the one
+              thing the client came to see — their list of requests.
+
+              The Rewind star moved to the Account tab, by owner instruction.
+              It is a year-in-review of finished jobs, i.e. the most occasional
+              control on the dashboard, and it was sitting in the most valuable
+              row of it. See the Account tab below for the mount; `rewindOpen`
+              and the <FreddyRewind> mount are unchanged.
+
+              If a future standalone/mobile pass needs a header row back, the
+              component is still there — import PassTop and give it a `lead`. */}
 
           {/* The owner reported this hole directly: "there is no way to access
               other jobs if a client has posted more than one job." The page
@@ -2568,12 +2599,47 @@ export default function ClientDashboard() {
           <StateLine state={pass.state} pulse={pass.state === "turn"}>{pass.label}</StateLine>
           <Hero>{pass.hero}</Hero>
           {pass.sub && <HeroSub>{pass.sub}</HeroSub>}
+
+          {/* THE TOP ATTENTION ROW'S BUTTON, hoisted out of the card below.
+              The pass used to state the problem and leave the control for it
+              somewhere further down the page; the rule in CLAUDE.md is that an
+              attention button lands on the control it names, and the shortest
+              version of that is the button sitting with the sentence.
+
+              `runAttn` is shared with the card — do not inline the handler.
+
+              The dismiss stays: row 0 is the one a client is most likely to
+              want gone, and if the only X lived in the card then hoisting the
+              row here would have made it permanent by accident.
+
+              Yes, the "turn" StateLine above is also orange. They are a label
+              and a control, separated by the hero and the sentence, and the
+              alternative — dropping StateLine on this one branch — would break
+              the state grammar the three dashboards share. Revisit if the band
+              reads loud, but revisit it in StateLine, for all three. */}
+          {attnRows.length > 0 && (
+            <div style={{ display:"flex", alignItems:"center", gap:"var(--ff-s2)", flexWrap:"wrap" as const, marginTop:"var(--ff-s4)" }}>
+              <Button variant="primary" onClick={() => runAttn(attnRows[0])}>{attnRows[0].cta}</Button>
+              <DismissX
+                onClick={() => hide(attnRowKey(attnRows[0].key), PERMANENT_ATTN.has(attnRows[0].key))}
+                label={PERMANENT_ATTN.has(attnRows[0].key) ? "Don't show this again" : "Hide for now"}
+                title={PERMANENT_ATTN.has(attnRows[0].key) ? "Don't show this again" : "Hide for now"}
+              />
+              {attnRows.length > 1 && (
+                <span style={{ fontFamily:"'DM Sans',sans-serif", fontSize:".82rem", color:"rgba(var(--ff-muted), .75)" }}>
+                  {(attnRows.length - 1) + " more below"}
+                </span>
+              )}
+            </div>
+          )}
+
           {pass.meta.length > 0 && (
             <PassMeta>
               {pass.meta.map(m => <PassMetaItem key={m.label} label={m.label} value={m.value} accent={m.accent} />)}
             </PassMeta>
           )}
         </Pass>
+      </div>
       </div>
 
       <DashContent className={tabAnim}>
@@ -2673,9 +2739,18 @@ export default function ClientDashboard() {
             cannot contain a <button>, and two things in the trailing slot have
             to stay: the worded CTA and the dismiss ×. The wording is
             load-bearing on a money surface — "Pay balance" and "Review & sign"
-            say what is about to happen, which a bare chevron does not. */}
-        <AttentionCard max={3}>
-          {attnRows.map(a => {
+            say what is about to happen, which a bare chevron does not.
+
+            ⚠️ `.slice(1)` — ROW 0 IS RENDERED BY THE PASS, not here (2026-12-19).
+            This used to map the whole list while the pass published
+            `attnRows[0].hero` as its own headline, so the top row appeared
+            twice, word for word, a couple of hundred pixels apart. `max` came
+            down from 3 to 2 at the same time so the client still sees three
+            things in total — the pass's one plus two here — rather than four.
+            If you ever un-hoist the pass's button, both numbers change back
+            together or the count silently shifts. */}
+        <AttentionCard max={2}>
+          {attnRows.slice(1).map(a => {
             const forever = PERMANENT_ATTN.has(a.key);
             return (
               <Row
@@ -2686,10 +2761,7 @@ export default function ClientDashboard() {
                 sub={a.text}
                 right={
                   <>
-                    <Button
-                      variant="primary"
-                      onClick={() => { setActiveTab("requests"); if (!a.ownsScroll) window.scrollTo({ top: 0, behavior: "smooth" }); a.onClick?.(); }}
-                    >
+                    <Button variant="primary" onClick={() => runAttn(a)}>
                       {a.cta}
                     </Button>
                     <DismissX
@@ -2722,6 +2794,35 @@ export default function ClientDashboard() {
         {(activeTab === "profile" || activeTab === "settings") && (
           <>
             <ProfileBar role="client" />
+
+            {/* MY REWIND, moved off the pass on 2026-12-19 by owner instruction.
+                It is a year-in-review of jobs you've had done — the single most
+                occasional control on this dashboard — and it was taking up the
+                top-right of the header band, which is the most valuable row on
+                the screen.
+
+                The visibility rule is UNCHANGED and is the hide-until-needed
+                rule in CLAUDE.md: on day one Rewind opens on an empty
+                retrospective, which is a worse first impression than not
+                offering it at all, so the row only exists once there is
+                something to look back on. `requests` is already loaded for this
+                tab, so there is no read here that could fail and no
+                could-not-tell branch to render. */}
+            {requests.some(r => r.status === "completed") && (
+              <Group label="LOOK BACK">
+                <Sheet>
+                  <Row
+                    icon="star"
+                    tone="warn"
+                    title="My Rewind"
+                    sub="Your year in jobs — what you had done, and what it came to."
+                    chevron
+                    onClick={() => setRewindOpen(true)}
+                  />
+                </Sheet>
+              </Group>
+            )}
+
             <SettingsPanel role="client" />
           </>
         )}
@@ -2878,11 +2979,25 @@ export default function ClientDashboard() {
                         if (!bits.length) return null;
                         return <div style={{ fontSize:".72rem", color:"rgba(var(--ff-muted), .6)", marginTop: "var(--ff-s1)" }}>{bits.join(" \u00b7 ")}</div>;
                       })()}
-                      {bidResp[b.contractor_id] != null && (
-                        <div style={{ display:"inline-block", marginTop: "var(--ff-s1)", padding:".15rem .5rem", borderRadius:"999px", fontSize:".68rem", fontWeight:600, background:"rgba(var(--ff-success-rgb), .1)", border:"1px solid rgba(var(--ff-success-rgb), .3)", color:"var(--ff-success)" }}>
-                          ⚡ Usually responds in {respText(bidResp[b.contractor_id])}
-                        </div>
-                      )}
+                      {/* ⚠️ THE "USUALLY RESPONDS IN …" BADGE IS GONE (2026-12-19,
+                          owner instruction). It was a fourth line of small print
+                          on a card that already carries a price grade, a match
+                          line and the verified marks, and it answered a question
+                          nobody asked at the moment of picking.
+
+                          Its whole data path went with it: the `bidResp` state
+                          and the `contractor_response_stats` RPC round-trip in
+                          the bid-load effect, which is one fewer network call
+                          per request opened. RANKING IS UNAFFECTED —
+                          `get_match_scores` already factors response speed
+                          server-side, so "Ranked by match quality — rating, jobs
+                          done, response speed and area fit" is still true.
+
+                          ⚠️ `ContractorEarningsTab.tsx` still tells contractors
+                          "clients see a 'usually responds in' badge on your
+                          bids". That wording is now stale and needs a pass on
+                          the contractor side — it was left alone here because
+                          this ship names the client dashboard only. */}
                       <VerifiedMarks flags={bidVerif[b.contractor_id]} size="sm" style={{ marginTop:".3rem" }} />
                       {b.walkthrough_requested && (
                         <div style={{ display:"inline-flex", alignItems:"center", gap:".35rem", padding:".22rem .55rem", borderRadius:"99px", background:"rgba(var(--ff-accent-rgb), .14)", color:"var(--ff-c10)", fontSize:".72rem", fontWeight:700, marginTop:".3rem" }}>
@@ -2898,11 +3013,37 @@ export default function ClientDashboard() {
                       {!b.walkthrough_requested && <QuoteBreakdownView row={b} assumptionsKey="assumptions" />}
                     </div>
                     {/* Ask before you commit. Every pro on this list can be
-                        messaged privately — they can only reply, never cold-call. */}
-                    <div style={{ display:"flex", flexDirection:"column", gap:".4rem", flex:"0 0 auto" }}>
-                      <button style={{ ...s.primaryBtn, background:"var(--ff-success)", color:"var(--ff-bg)", padding:".5rem 1rem" }} disabled={busyPick === b.id} onClick={() => pickBid(b.id)}>{busyPick === b.id ? "…" : "Choose"}</button>
+                        messaged privately — they can only reply, never cold-call.
+
+                        ── Why this is one full-width ROW and not a column ─────
+                        It was `flexDirection: "column"` in a `flex: 0 0 auto`
+                        track, so the three buttons stacked at three different
+                        intrinsic widths ("Choose" / "Ask a question" / "Pass"),
+                        inside a column only as wide as the longest of them,
+                        beside a text block that had already wrapped. The result
+                        is the ragged dead space the owner reported on
+                        2026-12-19: a tall empty gutter on the right on a phone
+                        and a short stubby one on a desktop.
+
+                        `flex: 1 1 100%` makes it wrap onto its OWN line of the
+                        card's existing `flexWrap`, where "Choose" can grow into
+                        the width instead of leaving it empty. Reading order
+                        ends on the right, so the destructive action is last.
+
+                        Every label is `nowrap` on purpose: at 380px the three
+                        of them plus the gaps come to roughly 290px, which fits,
+                        but a shrink-to-fit "Ask a question" would break mid-word
+                        and reflow the row while the client is reading it. */}
+                    <div style={{ display:"flex", alignItems:"center", gap:"var(--ff-s2)", flex:"1 1 100%", marginTop:"var(--ff-s1)" }}>
                       <button
-                        style={{ ...s.btn, padding:".4rem .8rem", fontSize:".78rem", position:"relative" as const }}
+                        style={{ ...s.primaryBtn, background:"var(--ff-success)", color:"var(--ff-bg)", padding:".55rem 1rem", flex:"1 1 auto", whiteSpace:"nowrap" as const }}
+                        disabled={busyPick === b.id}
+                        onClick={() => pickBid(b.id)}
+                      >
+                        {busyPick === b.id ? "…" : "Choose"}
+                      </button>
+                      <button
+                        style={{ ...s.btn, padding:".55rem .85rem", fontSize:".78rem", position:"relative" as const, flex:"0 1 auto", whiteSpace:"nowrap" as const }}
                         onClick={() => setBidChat({ requestId: activeReq.id, contractorId: b.contractor_id, name: bidNames[b.contractor_id] ?? "Contractor", title: activeReq.service_needed })}
                       >
                         <Ic name="message-square" size={12} style={{ marginRight:4 }} />Ask a question
@@ -2913,9 +3054,14 @@ export default function ClientDashboard() {
                         )}
                       </button>
                       {/* Passing is final for this pro and is remembered — a later
-                          re-open never brings a passed-on estimate back. */}
+                          re-open never brings a passed-on estimate back. Owner
+                          instruction 2026-12-19: the word reads RED, because it
+                          is the one irreversible button on the card and it was
+                          previously the quietest thing on it. The red is the ink
+                          only — a filled danger button here would outweigh
+                          "Choose", which is the action we actually want. */}
                       <button
-                        style={{ ...s.btn, padding:".35rem .8rem", fontSize:".74rem", color:"rgba(var(--ff-muted), .75)" }}
+                        style={{ ...s.btn, padding:".55rem .85rem", fontSize:".78rem", color:"var(--ff-danger)", flex:"0 0 auto", whiteSpace:"nowrap" as const }}
                         disabled={busyDecline === b.id}
                         onClick={() => declineBid(b.id)}
                       >

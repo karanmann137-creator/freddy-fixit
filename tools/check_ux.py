@@ -395,7 +395,15 @@ ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 # deleting a hand-rolled layout, not by quantizing a literal one site at a time.
 # The report sheet already sits on .ffu-scrim/.ffu-modal, which is the primitive
 # it needed to be on.
-SPACING_BASELINE = 1456
+# 1456 -> 1455 on 2026-12-19, TENTH fall, and it is a one-literal move with a
+# reason worth the paragraph: the client dashboard's bid-card action column was
+# rebuilt as a full-width row (owner: "rework the buttons so there is less dead
+# space"), which replaced a hand-rolled `gap: ".4rem"` with `var(--ff-s2)`. The
+# three `padding` values on those buttons are two-value declarations, so this
+# checker never counted them in either direction -- the net -1 is the gap alone.
+# Same lesson as the ninth fall: the win came from deleting a layout (a column
+# of three ragged intrinsic widths) rather than from quantizing its literals.
+SPACING_BASELINE = 1455
 
 SPACING_PROP = (
     r"(?:gap|rowGap|columnGap|padding|paddingTop|paddingBottom|paddingLeft"
