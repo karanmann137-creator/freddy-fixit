@@ -620,6 +620,30 @@ INVARIANTS = {
     # shows only during the moment between two reads. A staleness window is not a
     # state anything can be queried for after the fact.
     "src/components/MilestonePanel.tsx": ['rpc("stage_fee_preview"', "preview.id === m.id"],
+    # 2026-12-22. Cash out now, and it earns a needle for the reason the
+    # three-states rule exists rather than for being new.
+    #
+    # This card is DESIGNED to hide: no account, setup unfinished, no debit
+    # card, nothing above the minimum -- four predicates, any of which correctly
+    # renders nothing. So "the card isn't there" is the normal case most of the
+    # time, and a contractor who can cash out but doesn't see the button has no
+    # way to tell those apart from the outside and neither does anybody else. A
+    # hidden control and a dropped control are indistinguishable here by
+    # construction, which is precisely the membership test.
+    #
+    # Typecheck cannot help: the six props arrive destructured from `props`, and
+    # an unused PROP is invisible to noUnusedLocals on both sides of the call --
+    # the same hole that let the retired `setRewindOpen` sit in this file's
+    # prop list. The build stays clean with the whole card deleted.
+    #
+    # `<DeadEnd` is needled beside it for the opposite direction. The balance is
+    # read live from Stripe on every mount, so a failed read is routine -- a
+    # network blip, a Stripe incident, an expired Connect account. Lose the
+    # DeadEnd branch and `payoutFailed` falls through to rendering nothing,
+    # which is the same screen as "you have nothing to cash out": the identical
+    # pixels for "we couldn't check" and "there is no money", on the one surface
+    # where those two sentences are furthest apart.
+    "src/pages/contractor/ContractorEarningsTab.tsx": ['<Group label="CASH OUT NOW">', "<DeadEnd"],
 }
 
 # Needles that must appear a MINIMUM number of times rather than at least once.
@@ -673,6 +697,15 @@ MIN_COUNTS = {
     # reworded to drop `!contractCheckError`, which is the dangerous edit.
     ("src/pages/ClientDashboard.tsx", "payBlockedByContract"): 5,
     ("src/pages/ClientDashboard.tsx", "contractGateNote()"): 4,
+    # 2026-12-22: TWO, not one -- found by regression-testing the needle in the
+    # failing direction rather than by reading it. The cash-out label opens two
+    # sibling Groups, the DeadEnd branch and the card branch, so a plain `in`
+    # test passed with the entire working card deleted and only the error screen
+    # left. That is the worst survivor of the pair: the tab then renders nothing
+    # for every contractor who CAN cash out and the one screen still standing is
+    # the one that only shows when Stripe is unreachable. Always run the needle
+    # backwards; a needle that cannot fail is a line of documentation.
+    ("src/pages/contractor/ContractorEarningsTab.tsx", '<Group label="CASH OUT NOW">'): 2,
 }
 
 

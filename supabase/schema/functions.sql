@@ -7630,6 +7630,16 @@ AS $function$
   delete from public.rate_limit_hits where window_start < now() - interval '2 days';
 $function$;
 
+-- purge_old_notifications()   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.purge_old_notifications()
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+  delete from public.notifications where created_at < now() - interval '30 days';
+$function$;
+
 -- push_live(p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.push_live(p_user_id uuid)
  RETURNS boolean

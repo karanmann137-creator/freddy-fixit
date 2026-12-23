@@ -534,6 +534,7 @@
 --   job_id  uuid
 --   read_at  timestamp with time zone
 --   created_at  timestamp with time zone  not null  default now()
+--   hidden_at  timestamp with time zone
 
 -- table platform_settings   (RLS on)
 --   key  text  not null
@@ -1111,6 +1112,7 @@ CREATE INDEX idx_notifications_user_id ON public.notifications USING btree (user
 CREATE INDEX notifications_job_idx ON public.notifications USING btree (job_id);
 CREATE UNIQUE INDEX notifications_pkey ON public.notifications USING btree (id);
 CREATE INDEX notifications_user_unread_idx ON public.notifications USING btree (user_id, created_at DESC);
+CREATE INDEX notifications_user_visible_idx ON public.notifications USING btree (user_id, created_at DESC) WHERE (hidden_at IS NULL);
 CREATE UNIQUE INDEX platform_settings_pkey ON public.platform_settings USING btree (key);
 CREATE INDEX portfolio_items_contractor_idx ON public.portfolio_items USING btree (contractor_id, created_at DESC);
 CREATE UNIQUE INDEX portfolio_items_pkey ON public.portfolio_items USING btree (id);
@@ -1627,6 +1629,7 @@ CREATE TRIGGER ui_dismissals_cap_guard BEFORE INSERT ON public.ui_dismissals FOR
 --   owner-daily-digest  [12 14 * * *]  active=True  select public.owner_daily_digest_cron();
 --   platform-health-check  [0 15 * * *]  active=True  select public.run_platform_health_check();
 --   prune-rate-limits  [17 4 * * *]  active=True  select public.prune_rate_limit_hits();
+--   purge-notifications  [41 4 * * *]  active=True  select public.purge_old_notifications();
 --   reconcile-payouts  [*/15 * * * *]  active=True  select public.kick_reconcile_payouts();
 --   refire-stale-requests  [22 * * * *]  active=True  select public.refire_stale_requests(3);
 --   release-unconfirmed-visits  [*/15 * * * *]  active=True  select public.release_unconfirmed_visits();

@@ -1,12 +1,17 @@
 import { Ic, type IconName } from "@/components/Ic";
 import { DashboardSkeleton, useEnterAnim } from "@/components/Skeleton";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation } from "wouter";
 import { supabase } from "@/lib/supabase";
 import { clearMyProfile, dashboardFor } from "@/lib/myProfile";
 import { readAuthUser } from "@/lib/authRead";
 import { ensureTermsAccepted } from "@/lib/terms";
 import { getCommissionRate, getFeeRate } from "@/lib/platformRates";
+// `money` is aliased: printDoc already exports one, and the two take DIFFERENT
+// UNITS — printDoc's formats dollars, this one formats cents, because that is
+// what Stripe returns. Two same-named formatters that disagree about units is a
+// receipt off by 100x, so the names must differ at every call site.
+import { readPayoutStatus, cashOutNow, payoutDashboardLink, money as centsMoney, type PayoutStatus } from "@/lib/payoutAccount";
 import { compressImage } from "@/lib/imageCompress";
 import RequestPhotoQuote from "@/components/RequestPhotoQuote";
 import ScheduleField from "@/components/ScheduleField";
@@ -407,6 +412,12 @@ export default function ContractorDashboard() {
   const [stripeNeeds, setStripeNeeds] = useState<{ requirements: string[]; pending: string[]; disabled_reason: string | null }>(
     { requirements: [], pending: [], disabled_reason: null },
   );
+  // Cash out now. `payoutStatus` stays null while loading AND when the read
+  // fails — `payoutFailed` is what tells those two apart, because a balance we
+  // could not read must never render as a balance of zero.
+  const [payoutStatus, setPayoutStatus] = useState<PayoutStatus | null>(null);
+  const [payoutFailed, setPayoutFailed] = useState(false);
+  const [busyCashout, setBusyCashout]   = useState(false);
   const [myReviews, setMyReviews]     = useState<any[]>([]);
   const [disputes, setDisputes]       = useState<Record<string, any>>({});
   const [claimPhotos, setClaimPhotos] = useState<Record<string, string>>({});
@@ -1465,6 +1476,46 @@ export default function ContractorDashboard() {
       notify("Payout setup failed: " + msg);
       setBusyStripe(false);
     }
+  }
+
+  // ---- Cash out now.
+  //
+  // MONEY: none of the four payout guards is reachable from here. These three
+  // handlers only ever read, or move, money that is already in the contractor's
+  // own Stripe balance — which it only got into by a `release-payment` that
+  // already passed all four. No transfer, no `jobs` write.
+  const loadPayout = useCallback(async () => {
+    // Only ask once the account can actually receive payouts; before that the
+    // PAYOUTS card owns the screen and the answer would always be "finish setup".
+    if (!contractor?.stripe_payouts_enabled) { setPayoutStatus(null); setPayoutFailed(false); return; }
+    const r = await readPayoutStatus();
+    if (r.ok) { setPayoutStatus(r.value); setPayoutFailed(false); }
+    else { setPayoutStatus(null); setPayoutFailed(true); }
+  }, [contractor?.stripe_payouts_enabled]);
+
+  useEffect(() => { void loadPayout(); }, [loadPayout]);
+
+  async function cashOut() {
+    setBusyCashout(true);
+    const r = await cashOutNow();
+    setBusyCashout(false);
+    if (!r.ok) {
+      // The server already resolved the reason into a sentence for this person —
+      // show it rather than branching on its wording here.
+      notify(r.reason);
+      void loadPayout(); // the refusal may itself be news (cap hit, card dropped)
+      return;
+    }
+    notify("Sent " + centsMoney(r.value.amount) + " to your " + (r.value.destination_label ?? "card") + " — it usually lands within 30 minutes.", "ok");
+    void loadPayout();
+  }
+
+  async function openPayoutDashboard() {
+    setBusyCashout(true);
+    const r = await payoutDashboardLink();
+    if (r.ok && r.value?.url) { window.location.assign(r.value.url); return; }
+    setBusyCashout(false);
+    notify(r.ok ? "Could not open your payout settings." : r.reason);
   }
 
   const totalEarned = Number(contractor?.total_earned ?? 0);
@@ -3338,7 +3389,7 @@ export default function ContractorDashboard() {
 
         {activeTab === "profile" && <ContractorProfileTab contractor={contractor} profile={profile} pulseAnchor={pulseAnchor} setShowProfileCongrats={setShowProfileCongrats} setContractor={setContractor} setOpenToOther={setOpenToOther} pricingForm={pricingForm} setPricingForm={setPricingForm} s={s} busyPricing={busyPricing} savePricing={savePricing} googleUrl={googleUrl} setGoogleUrl={setGoogleUrl} busyPf={busyPf} saveGoogleUrl={saveGoogleUrl} portfolio={portfolio} pfUrl={pfUrl} deletePortfolioItem={deletePortfolioItem} pfForm={pfForm} setPfForm={setPfForm} addPortfolioItem={addPortfolioItem} avail={avail} showCustomAvail={showCustomAvail} setShowCustomAvail={setShowCustomAvail} setAvailDays={setAvailDays} dayIsOn={dayIsOn} toggleDay={toggleDay} setAvailStart={setAvailStart} setAvailEnd={setAvailEnd} />}
 
-        {activeTab === "earnings" && <ContractorEarningsTab earn={earn} s={s} goalInput={goalInput} setGoalInput={setGoalInput} savingGoal={savingGoal} saveGoal={saveGoal} totalEarned={totalEarned} contractor={contractor} myJobs={myJobs} streak={streak} respMins={respMins} expensesFailed={expensesFailed} expenses={expenses} awaitingTotal={awaitingTotal} awaitingJobs={awaitingJobs} stripeNeeds={stripeNeeds} busyStripe={busyStripe} setupPayouts={setupPayouts} exportPayoutsCsv={exportPayoutsCsv} netPayout={netPayout} openPayoutStatement={openPayoutStatement} openEarningsSummary={openEarningsSummary} payoutYears={payoutYears} />}
+        {activeTab === "earnings" && <ContractorEarningsTab earn={earn} s={s} goalInput={goalInput} setGoalInput={setGoalInput} savingGoal={savingGoal} saveGoal={saveGoal} totalEarned={totalEarned} contractor={contractor} myJobs={myJobs} streak={streak} respMins={respMins} expensesFailed={expensesFailed} expenses={expenses} awaitingTotal={awaitingTotal} awaitingJobs={awaitingJobs} stripeNeeds={stripeNeeds} busyStripe={busyStripe} setupPayouts={setupPayouts} exportPayoutsCsv={exportPayoutsCsv} netPayout={netPayout} openPayoutStatement={openPayoutStatement} openEarningsSummary={openEarningsSummary} payoutYears={payoutYears} payoutStatus={payoutStatus} payoutFailed={payoutFailed} busyCashout={busyCashout} cashOut={cashOut} openPayoutDashboard={openPayoutDashboard} reloadPayout={() => { void loadPayout(); }} />}
 
         {activeTab === "reviews" && <ContractorReviewsTab myReviews={myReviews} s={s} />}
 

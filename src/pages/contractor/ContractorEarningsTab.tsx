@@ -1,10 +1,11 @@
 // Extracted from src/pages/ContractorDashboard.tsx on 2026-11-12 (mechanical move, no behaviour change).
 // Props are exactly the parent-component values this tab reads.
-import { DashCard, Group, Button, Sheet, Row, Pill } from "@/components/ui";
+import { DashCard, Group, Button, Sheet, Row, Pill, DeadEnd } from "@/components/ui";
 import { Ic } from "@/components/Ic";
 import { ffInp, historyIcon, historyRowTone, historyTone } from "./shared";
 import { respShort } from "@/lib/respTime";
 import { needsFor, pendingText, disabledText } from "@/lib/stripeRequirements";
+import { money, cashoutBlockedNote, type PayoutStatus } from "@/lib/payoutAccount";
 
 import type { JobExpense } from "@/components/JobExpenses";
 export default function ContractorEarningsTab(props: {
@@ -30,13 +31,22 @@ export default function ContractorEarningsTab(props: {
   stripeNeeds: { requirements: string[]; pending: string[]; disabled_reason: string | null; };
   busyStripe: boolean;
   setupPayouts: () => Promise<void>;
+  // Cash out now. `payoutStatus === null` with `payoutFailed === false` is the
+  // still-loading case and renders nothing; the two are deliberately separate
+  // props because a failed read is not an empty balance.
+  payoutStatus: PayoutStatus | null;
+  payoutFailed: boolean;
+  busyCashout: boolean;
+  cashOut: () => Promise<void>;
+  openPayoutDashboard: () => Promise<void>;
+  reloadPayout: () => void;
   exportPayoutsCsv: () => void;
   netPayout: (job: any) => number | null;
   openPayoutStatement: (job: any) => void;
   openEarningsSummary: (year: number) => void;
   payoutYears: () => number[];
 }) {
-  const { earn, s, goalInput, setGoalInput, savingGoal, saveGoal, totalEarned, contractor, myJobs, streak, respMins, expensesFailed, expenses, awaitingTotal, awaitingJobs, stripeNeeds, busyStripe, setupPayouts, exportPayoutsCsv, netPayout, openPayoutStatement, openEarningsSummary, payoutYears } = props;
+  const { earn, s, goalInput, setGoalInput, savingGoal, saveGoal, totalEarned, contractor, myJobs, streak, respMins, expensesFailed, expenses, awaitingTotal, awaitingJobs, stripeNeeds, busyStripe, setupPayouts, exportPayoutsCsv, netPayout, openPayoutStatement, openEarningsSummary, payoutYears, payoutStatus, payoutFailed, busyCashout, cashOut, openPayoutDashboard, reloadPayout } = props;
   return (
     (
           <div>
@@ -256,6 +266,97 @@ export default function ContractorEarningsTab(props: {
               )}
             </DashCard>
             </Group>
+            {/* CASH OUT NOW — the Uber shape. Released payouts accrue in the
+                contractor's own Stripe balance and Stripe's automatic schedule
+                sweeps them to their bank for free in ~2 business days. This card
+                is the optional "I want it now" on top, for 1% + $0.60 — exactly
+                what Stripe charges us, no markup.
+
+                MONEY: this card moves money that is ALREADY the contractor's. It
+                touches none of the four payout guards — no transfer, no `jobs`
+                row, and `funded_amount` / `fully_funded` are not reachable from
+                here. See supabase/functions/payout-account/index.ts.
+
+                THE THREE STATES, not two. Setup unfinished → render nothing: the
+                PAYOUTS card directly above is already asking for exactly that,
+                and two buttons for one problem is how someone presses the wrong
+                one. Balance unreadable → DeadEnd, never "$0.00 available", which
+                is the same sentence with the opposite meaning. Blocked for a
+                reason we know → say it and render the control that clears it. */}
+            {contractor?.stripe_payouts_enabled && (payoutFailed ? (
+              <Group label="CASH OUT NOW">
+                <DeadEnd
+                  msg="We couldn't check your available balance just now."
+                  onRetry={reloadPayout}
+                />
+              </Group>
+            ) : payoutStatus ? (() => {
+              const ps = payoutStatus;
+              // Nothing to cash out, or setup is the real blocker — hide rather
+              // than render a card whose only content is why it's useless.
+              if (ps.reason === "below_minimum" || ps.reason === "setup_incomplete" || ps.reason === "no_account") return null;
+              const note = cashoutBlockedNote(ps);
+              return (
+                <Group label="CASH OUT NOW">
+                  <DashCard style={{ marginBottom:0, borderColor:"rgba(var(--ff-accent-rgb), .3)" }}>
+                    <div style={{ display:"flex", alignItems:"flex-start", gap:"var(--ff-s2)", marginBottom:"var(--ff-s3)" }}>
+                      <Ic name="zap" size={16} color="var(--ff-c10)" />
+                      <div style={{ minWidth:0 }}>
+                        <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"clamp(1.6rem,6vw,2rem)", letterSpacing:".02em", color:"var(--ff-c10)", lineHeight:1.05 }}>
+                          {money(ps.instant_net)}
+                        </div>
+                        <div style={{ fontSize:".78rem", color:"rgba(var(--ff-muted), .65)", lineHeight:1.45 }}>
+                          ready to cash out{ps.destination_label ? " to your " + ps.destination_label : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    {ps.instant_eligible ? (
+                      <>
+                        <button
+                          style={{ ...s.primaryBtn, width:"100%" }}
+                          disabled={busyCashout}
+                          onClick={cashOut}
+                        >
+                          {busyCashout ? "Sending…" : "Cash out " + money(ps.instant_net) + " now"}
+                        </button>
+                        <div style={{ fontSize:".78rem", color:"rgba(var(--ff-muted), .65)", lineHeight:1.5, marginTop:"var(--ff-s3)" }}>
+                          {/* The fee is whatever Stripe will actually take, read
+                              back as gross − net, so this sentence cannot drift
+                              from the charge. If platform pricing is unset the
+                              fee is zero and we must not invent one. */}
+                          {ps.instant_fee > 0
+                            ? "Arrives in about 30 minutes. " + money(ps.instant_fee) + " fee — what our payment processor charges us, passed straight through. "
+                            : "Arrives in about 30 minutes. "}
+                          Or wait and it lands in your bank automatically in about 2 business days, free.
+                        </div>
+                        <div style={{ fontSize:".72rem", color:"rgba(var(--ff-muted), .45)", marginTop:"var(--ff-s1)" }}>
+                          {ps.cashouts_left} of {ps.daily_cap} instant cash-outs left in any 24 hours.
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        {note && (
+                          <p style={{ color:"rgba(var(--ff-muted), .7)", fontSize:".85rem", margin:"0 0 var(--ff-s3)", lineHeight:1.5 }}>{note}</p>
+                        )}
+                        {/* The one control that clears "no debit card". Nothing
+                            else in this app opens the Stripe dashboard, so
+                            without this the reason above would be a dead end. */}
+                        {ps.reason === "no_debit_card" && (
+                          <button
+                            style={{ ...s.btn, background:"var(--ff-c10)", color:"#fff", border:"none" }}
+                            disabled={busyCashout}
+                            onClick={openPayoutDashboard}
+                          >
+                            {busyCashout ? "Opening…" : "Add a debit card"}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </DashCard>
+                </Group>
+              );
+            })() : null)}
             {/* FOR YOUR BOOKKEEPING — the printable documents, gathered in one
                 place rather than scattered through the tab. The year buttons come
                 from payoutYears(), which lists only the calendar years that
