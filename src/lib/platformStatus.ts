@@ -63,6 +63,30 @@ export type PlatformStatus = {
    * comparison rather than one per platform drifting apart.
    */
   minAppVersion: string | null;
+  /**
+   * Can the platform originate a masked phone call right now?
+   *
+   * ⚠️ A BOOLEAN, NEVER THE NUMBER. `platform_status()` is anon-readable, so
+   * whatever it returns ends up readable by anyone — and a platform phone
+   * number readable by anyone is a number strangers ring. The server computes
+   * `length(trim(voice_from_number)) > 0` and publishes only the answer; the
+   * number itself never leaves the service-role side.
+   *
+   * ⚠️ FALSE IS THE SAFE ANSWER, WHICH MAKES THIS THE ONE FIELD HERE THAT DOES
+   * NOT FOLLOW THE FAIL-OPEN RULE AT THE TOP OF THIS FILE. The reasoning
+   * inverts: the pause notice fails open because failing closed would take the
+   * business offline on a transient error *while the server still refuses the
+   * write*. There is no server-side second chance for a Call button — a `true`
+   * here with no voice number behind it renders a control that always fails,
+   * which is precisely what the three-states rule forbids. Hiding a working
+   * Call button for one page load costs a refresh; showing a broken one costs
+   * trust in the platform. `OPEN_STATUS` therefore carries `calling: false`.
+   *
+   * THE FROM-NUMBER IS THE SWITCH — there is deliberately no `calling_enabled`
+   * flag that could also be true. See the migration's `voice_from_number`
+   * section for why a second switch is a second thing that can lie.
+   */
+  calling: boolean;
 };
 
 export const DEFAULT_NOTICE: PlatformNotice = {
@@ -90,7 +114,10 @@ export const DEFAULT_NOTICE: PlatformNotice = {
   ].join("\n"),
 };
 
-export const OPEN_STATUS: PlatformStatus = { mode: "open", notice: DEFAULT_NOTICE, minAppVersion: null };
+// `calling: false` is deliberate and is NOT "open" in the sense the rest of this
+// object means it — see the field's docblock. This constant is what a failed read
+// becomes, so every value in it must be safe to act on while knowing nothing.
+export const OPEN_STATUS: PlatformStatus = { mode: "open", notice: DEFAULT_NOTICE, minAppVersion: null, calling: false };
 
 // One fetch per session, shared by every component that asks. `inflight` means
 // three components mounting at once still make a single request.
@@ -118,6 +145,12 @@ function coerce(raw: any): PlatformStatus {
     // fields do: there is no sensible default version floor, and inventing one
     // here would put the floor in two places.
     minAppVersion: typeof raw?.min_app_version === "string" && raw.min_app_version ? raw.min_app_version : null,
+    // `=== true` and not a truthy test: anything that is not literally the
+    // server's boolean true — a missing key, a string, a number, an older
+    // `platform_status()` that predates the field — is "we don't hold a voice
+    // number", which is the only safe reading. Opposite direction to the notice
+    // fields above, which fall back to a default rather than to off.
+    calling: raw?.calling === true,
   };
 }
 

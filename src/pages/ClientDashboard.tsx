@@ -38,6 +38,7 @@ import RequestPhotoQuote, { PHOTO_ANCHOR } from "@/components/RequestPhotoQuote"
 import JobDescription from "@/components/JobDescription";
 import ProfileBar from "@/components/ProfileBar";
 import JobChat from "@/components/JobChat";
+import CallButton from "@/components/CallButton";
 import ChatTimePrompt from "@/components/ChatTimePrompt";
 import { formatWhen } from "@/lib/chatParse";
 import JobTimeline from "@/components/JobTimeline";
@@ -88,6 +89,9 @@ import { useNarrow } from "@/lib/useNarrow";
 import { SettingsPanel } from "@/components/SettingsModal";
 import MessagesInbox, { partyName } from "@/components/MessagesInbox";
 import { useConversations, chatReadOnly, chatClosedReason, CHAT_AS_CLIENT, type Conversation } from "@/lib/chatUnread";
+// `canCall` is NOT imported here — `CallButton` asks it itself, so there is
+// exactly one caller and the button can never be drawn by a surface that forgot
+// to check. Same shape as `ContractPanel` owning `contract_signed`.
 import { useBidThreads, bidToConversation } from "@/lib/bidThreads";
 import FadeImg from "@/components/FadeImg";
 import ClientProsTab from "./client/ClientProsTab";
@@ -4238,6 +4242,37 @@ export default function ClientDashboard() {
                           block on a phone. This card is now identity only: who
                           your pro is, and what they do. */}
                     </div>
+                    {/* ── THE CALL ENTRY (2026-12-22) ─────────────────────────
+                        ⚠️ THIS IS NOT THE SECOND MESSAGE BUTTON THE NOTE ABOVE
+                        BANS. That ban is about two controls opening the SAME
+                        thread; a masked call is a different channel with a
+                        different job — it is the sanctioned answer to the thing
+                        `chat_guard()` blocks, which is somebody needing to be
+                        reached right now rather than read later.
+
+                        It sits in this card rather than in the request header
+                        for two reasons. The header row is a tight flex strip of
+                        chips and the call control has state to report under it
+                        ("your phone is ringing now", or a refusal sentence),
+                        which that row has nowhere to put. And the urgency this
+                        exists for runs the other way: it is the PRO at a locked
+                        gate who needs the client immediately, so the contractor
+                        side is where the button earns its position. A client
+                        ringing their pro is rarely an emergency, and this card
+                        is where their pro's name already is.
+
+                        `CHAT_AS_CLIENT` is explicit for the same reason it is on
+                        the message button: the contractor-only payout lock must
+                        never reach this side. `canCall` hides the whole thing
+                        when there is nothing to ring, so there is no branch here
+                        and no disabled state. */}
+                    {/* No spacer wrapper on purpose: `CallButton` carries its own
+                        top margin, because a wrapping div with `marginTop` would
+                        leave that margin behind as DEAD SPACE on every render
+                        where the button hides itself — and it hides on three of
+                        its four states. A margin that outlives the thing it was
+                        spacing is the invisible kind of layout bug. */}
+                    <CallButton job={activeJob} ctx={CHAT_AS_CLIENT} label="Call your pro" />
                   </DashCard>
                 )}
               </>

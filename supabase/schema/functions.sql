@@ -23,6 +23,27 @@
 -- public.notifications) lives in tables.sql, not here; a function appended
 -- without its trigger would read as dead code to the next person.
 --
+-- ⚠️ 20261223, same method again, THREE: call_block_for and call_log_write
+-- appended and platform_status replaced, for masked calling
+-- (20261222b_masked_calling). All three md5-checked against
+-- pg_get_functiondef() -- 1559046e/2960 chars, 6275981a/500, 117a7cd1/652 --
+-- and this time the reconstruction was NOT built from the migration: two rounds
+-- of rebuilding it from the migration text failed the md5, because
+-- THE APPLY PATH STRIPS SQL COMMENTS. The live call_block_for is 87 lines with
+-- zero comment markers against the migration's ~121 commented ones, though a
+-- comment-stripped whitespace-normalised md5 proved the two are the same logic.
+-- So the three bodies here were pulled straight out of pg_get_functiondef and
+-- pasted verbatim -- which is what this file is for, and the cheaper route the
+-- moment a reconstruction misses once.
+--
+-- ⚠️ CONSEQUENCE, AND IT READS LIKE A DELETION: the platform_status block below
+-- LOST the four-line comment explaining why min_app_version has no coalesce.
+-- Nobody removed it -- the 2026-12-08 regenerate captured a body that still had
+-- it, and the recreate that added 'calling' dropped every comment in the
+-- function. The reasoning survives only in the migration file. Do not
+-- "restore" the comment here: this file must say what production runs, and
+-- production runs the comment-free text.
+--
 -- The count line below is the 2026-12-08 figure and is NOT bumped by a surgical
 -- append, because the generator's count and a grep of this file already
 -- disagreed by one before any of these landed. Count the CREATE lines if you
@@ -2664,6 +2685,112 @@ begin
 
   return v_body;
 end $function$;
+
+-- call_block_for(p_job_id uuid, p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.call_block_for(p_job_id uuid, p_user_id uuid)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_job     record;
+  v_other   uuid;
+  v_name    text;
+  v_myph    text;
+  v_otherph text;
+  v_recent  int;
+begin
+  if p_user_id is null then
+    return 'Sign in to call.';
+  end if;
+
+  select j.id, j.client_id, j.contractor_id, j.status, j.payment_status
+    into v_job
+    from public.jobs j
+   where j.id = p_job_id;
+
+  if v_job.id is null
+     or (p_user_id <> v_job.client_id and p_user_id <> v_job.contractor_id) then
+    return 'Only the client and the pro on this job can call each other.';
+  end if;
+
+  if v_job.status = 'cancelled' then
+    return 'This job was cancelled, so calling is closed.';
+  end if;
+  if v_job.status = 'completed' and v_job.payment_status = 'released' then
+    return 'This job is finished and paid out, so calling is closed.';
+  end if;
+
+  if p_user_id = v_job.contractor_id
+     and v_job.status in ('assigned', 'scheduled', 'in_progress', 'pending_confirmation')
+     and not coalesce((select c.stripe_payouts_enabled
+                         from public.contractors c
+                        where c.id = v_job.contractor_id), false) then
+    return 'Finish your payout setup to call this client. Until Stripe is connected your client can''t be charged for this job, so it can''t go ahead.';
+  end if;
+
+  if p_user_id = v_job.client_id then
+    v_other := v_job.contractor_id;
+  else
+    v_other := v_job.client_id;
+  end if;
+
+  if v_other is null then
+    return 'Nobody is assigned to this job yet.';
+  end if;
+
+  select count(*) into v_recent
+    from public.call_log l
+   where l.caller_id = p_user_id
+     and l.status = 'placed'
+     and l.created_at > now() - interval '24 hours';
+  if v_recent >= 10 then
+    return 'You''ve placed a lot of calls today. Try again tomorrow, or send a message instead.';
+  end if;
+
+  select trim(coalesce(p.first_name, '')), nullif(trim(coalesce(p.phone, '')), '')
+    into v_name, v_otherph
+    from public.profiles p
+   where p.id = v_other;
+  v_name := nullif(v_name, '');
+  if v_name is not null then
+    v_name := upper(left(v_name, 1)) || right(v_name, -1);
+  end if;
+
+  select nullif(trim(coalesce(p.phone, '')), '')
+    into v_myph
+    from public.profiles p
+   where p.id = p_user_id;
+
+  if v_otherph is null then
+    return case
+             when v_name is null
+               then 'They haven''t added a phone number, so there''s nothing to ring. Send a message instead.'
+               else v_name || ' hasn''t added a phone number, so there''s nothing to ring. Send a message instead.'
+           end;
+  end if;
+  if v_myph is null then
+    return 'Add your mobile number in Settings first — we ring you, then connect you to '
+           || coalesce(v_name, 'them')
+           || '. Neither of you sees the other''s number.';
+  end if;
+
+  return null;
+end;
+$function$;
+
+-- call_log_write(p_job_id uuid, p_caller_id uuid, p_callee_id uuid, p_status text, p_reason text DEFAULT NULL::text, p_provider_sid text DEFAULT NULL::text)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.call_log_write(p_job_id uuid, p_caller_id uuid, p_callee_id uuid, p_status text, p_reason text DEFAULT NULL::text, p_provider_sid text DEFAULT NULL::text)
+ RETURNS uuid
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  insert into public.call_log (job_id, caller_id, callee_id, status, reason, provider_sid)
+  values (p_job_id, p_caller_id, p_callee_id, p_status, left(p_reason, 300), p_provider_sid)
+  returning id;
+$function$;
 
 -- chat_agree_time(p_job_id uuid)   grants: {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.chat_agree_time(p_job_id uuid)
@@ -7220,11 +7347,10 @@ AS $function$
   select jsonb_build_object(
     'mode',   public.platform_mode(),
     'notice', coalesce((select value from public.platform_settings where key = 'pause_notice'), '{}'::jsonb),
-    -- No coalesce to a default here, and that is the fail-open half of the
-    -- contract: a MISSING row yields SQL NULL -> JSON null, and the reader
-    -- treats null, absent and unparseable identically as "no floor". A default
-    -- baked in here would be a second place for the floor to live.
-    'min_app_version', (select value from public.platform_settings where key = 'min_app_version'));
+    'min_app_version', (select value from public.platform_settings where key = 'min_app_version'),
+    'calling', coalesce((select length(trim(value #>> '{}')) > 0
+                           from public.platform_settings
+                          where key = 'voice_from_number'), false));
 $function$;
 
 -- platform_trust_stats()   grants: {postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}

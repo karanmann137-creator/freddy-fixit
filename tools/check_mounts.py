@@ -230,6 +230,31 @@ INVARIANTS = {
         # nothing to press and no button coming back. That is the unreachable
         # checkout, which is the one thing the DeadEnd rule exists to forbid.
         "const payBlockedByContract = contractBlocked && !contractCheckError;",
+        # 2026-12-23: the masked-call entry, needled on both dashboards. The
+        # membership case is the strongest in this table since TrustNumbers,
+        # because CallButton RENDERS NULL ON THREE OF ITS FOUR STATES BY DESIGN
+        # -- no voice number on the platform, status not read yet, or canCall()
+        # false for this job. So "no button here" is the correct and commonest
+        # appearance, and a dropped mount is INDISTINGUISHABLE from the component
+        # working exactly as specified. Nothing throws, the card still renders,
+        # the Message button beside it still works, typecheck is clean.
+        #
+        # What makes it worth a needle rather than trust in the tree is WHAT the
+        # absence restores. `chat_guard()` BLOCKS a phone number typed into chat,
+        # because handing a number over is how a job leaves the platform -- and
+        # before this button the pro at a locked gate had exactly two options,
+        # break the rule or lose the afternoon. That is circumvention PRESSURE,
+        # not a user-education problem. Deleting this mount does not remove a
+        # convenience; it puts the pressure back, and the symptom surfaces as
+        # tokenised chat messages weeks later rather than as a bug report.
+        #
+        # ⚠️ The needle is the JSX `<CallButton ` and not the bare name, per the
+        # `clientTurn` lesson above: the long mount comment at each call site
+        # spells "CallButton" in prose, so a needle on the name alone would be
+        # satisfied by the comment left behind after the mount was deleted. A
+        # needle a comment can satisfy is not a needle. Regression-tested in the
+        # failing direction at both sites before it was added here.
+        "<CallButton ",
     ],
     # 2026-11-19: the client's only route to a STATEMENT OF ACCOUNT -- a year of
     # spending on one page. MIN_COUNTS carries the count: it renders on BOTH
@@ -360,6 +385,13 @@ INVARIANTS = {
         # chips again.
         "const STAGE_LABEL",
         "jobStatusLabel(job)",
+        # 2026-12-23: the masked-call entry. Same needle, same reasoning as the
+        # ClientDashboard twin above -- and THIS is the side the feature was
+        # built for. The client ringing their pro is rarely urgent; the pro
+        # standing at a locked gate with a client who isn't reading messages is
+        # the entire reason this exists. Losing it here is the full regression
+        # even if the client's mount survives.
+        "<CallButton ",
     ],
     "src/pages/AdminDashboard.tsx": [
         "<ContractPanel", "<DashShell",

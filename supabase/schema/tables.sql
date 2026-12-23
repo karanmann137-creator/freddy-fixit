@@ -2,6 +2,19 @@
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
+--
+-- ⚠️ 20261223: ONE table (call_log, for masked calling) was appended surgically
+-- rather than by a full regenerate -- see functions.sql's header for the method
+-- and why. A table is NOT one edit the way a function is: call_log had to be
+-- placed in FOUR separate alphabetical sections of this file -- the column
+-- block, `-- constraints`, `-- indexes` and `-- policies` -- each read straight
+-- out of the live catalog with snapshot.sql's own sub-queries, so the text is
+-- the generator's, not a paraphrase. If you append a table here and touch only
+-- the column block, the other three sections quietly disagree with production,
+-- and nothing checks them. The earlier 20261222 note at the `-- triggers`
+-- section is the other half of the same rule: a function appended without its
+-- trigger reads as dead code. The count line below is the 2026-12-08 figure and
+-- is deliberately not bumped -- count the `-- table ` lines if you need one.
 
 -- 62 tables in schema public
 
@@ -109,6 +122,16 @@
 --   description  text  not null  default ''::text
 --   body_md  text  not null
 --   published_at  timestamp with time zone  not null  default now()
+
+-- table call_log   (RLS on)
+--   id  uuid  not null  default gen_random_uuid()
+--   job_id  uuid
+--   caller_id  uuid  not null
+--   callee_id  uuid  not null
+--   status  text  not null
+--   reason  text
+--   provider_sid  text
+--   created_at  timestamp with time zone  not null  default now()
 
 -- table chat_rate_limit   (RLS on)
 --   ip  text  not null
@@ -838,6 +861,11 @@
 --   bids.bids_request_id_fkey: FOREIGN KEY (request_id) REFERENCES client_requests(id) ON DELETE CASCADE
 --   bids.bids_status_check: CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'declined'::text])))
 --   blog_posts.blog_posts_pkey: PRIMARY KEY (slug)
+--   call_log.call_log_callee_id_fkey: FOREIGN KEY (callee_id) REFERENCES auth.users(id) ON DELETE CASCADE
+--   call_log.call_log_caller_id_fkey: FOREIGN KEY (caller_id) REFERENCES auth.users(id) ON DELETE CASCADE
+--   call_log.call_log_job_id_fkey: FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE SET NULL
+--   call_log.call_log_pkey: PRIMARY KEY (id)
+--   call_log.call_log_status_check: CHECK ((status = ANY (ARRAY['placed'::text, 'failed'::text, 'blocked'::text])))
 --   chat_rate_limit.chat_rate_limit_pkey: PRIMARY KEY (ip)
 --   client_requests.client_requests_assigned_contractor_id_fkey: FOREIGN KEY (assigned_contractor_id) REFERENCES profiles(id) ON DELETE SET NULL
 --   client_requests.client_requests_budget_sane: CHECK ((((budget_min IS NULL) OR (budget_min >= (0)::numeric)) AND ((budget_max IS NULL) OR (budget_max >= (0)::numeric)) AND ((budget_min IS NULL) OR (budget_max IS NULL) OR (budget_max >= budget_min))))
@@ -1028,6 +1056,8 @@ CREATE UNIQUE INDEX bids_pkey ON public.bids USING btree (id);
 CREATE UNIQUE INDEX bids_request_id_contractor_id_key ON public.bids USING btree (request_id, contractor_id);
 CREATE INDEX bids_request_idx ON public.bids USING btree (request_id);
 CREATE UNIQUE INDEX blog_posts_pkey ON public.blog_posts USING btree (slug);
+CREATE INDEX call_log_caller_recent_idx ON public.call_log USING btree (caller_id, created_at DESC);
+CREATE UNIQUE INDEX call_log_pkey ON public.call_log USING btree (id);
 CREATE UNIQUE INDEX chat_rate_limit_pkey ON public.chat_rate_limit USING btree (ip);
 CREATE INDEX client_requests_assigned_contractor_idx ON public.client_requests USING btree (assigned_contractor_id);
 CREATE INDEX client_requests_board_age_idx ON public.client_requests USING btree (COALESCE(reposted_at, created_at) DESC) WHERE (status = 'pending'::text);
@@ -1207,6 +1237,12 @@ CREATE UNIQUE INDEX waitlist_pkey ON public.waitlist USING btree (id);
 --     check: None
 --   blog_posts / blog_posts_public_read [SELECT] roles={public}
 --     using: true
+--     check: None
+--   call_log / Admin full access to call_log [ALL] roles={public}
+--     using: is_admin()
+--     check: is_admin()
+--   call_log / Parties read own calls [SELECT] roles={public}
+--     using: ((auth.uid() = caller_id) OR (auth.uid() = callee_id))
 --     check: None
 --   client_requests / Admin full access to client_requests [ALL] roles={authenticated}
 --     using: (( SELECT profiles.role

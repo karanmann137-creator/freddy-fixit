@@ -38,6 +38,11 @@ import { priceChangeMath, pcMoney, pcRateLabel } from "@/lib/priceChange";
 import JobsCalendar from "@/components/JobsCalendar";
 import JobTimer from "@/components/JobTimer";
 import CollectPayment from "@/components/CollectPayment";
+// `canCall` is deliberately NOT imported alongside it — `CallButton` asks the
+// predicate itself, so there is exactly one caller and no surface can draw the
+// button having forgotten to check. Same shape as `ContractPanel` owning
+// `contract_signed`.
+import CallButton from "@/components/CallButton";
 import JobChecklist from "@/components/JobChecklist";
 import JobPhotos, { photosMissing } from "@/components/JobPhotos";
 import { canWithdraw } from "@/lib/jobRules";
@@ -3374,6 +3379,29 @@ export default function ContractorDashboard() {
                         </span>
                       )}
                     </button>
+
+                    {/* ── THE CALL ENTRY (2026-12-22) ──────────────────────────
+                        Directly under Message, because the two are one decision:
+                        "reach my client now" or "reach them later". Separating
+                        them would make the pro hunt for the urgent one.
+
+                        ⚠️ THIS IS THE SURFACE THE FEATURE WAS BUILT FOR.
+                        `chat_guard()` BLOCKS a phone number typed into chat, and
+                        the person who feels that block is the pro standing at a
+                        locked gate with a client who isn't reading messages. Up
+                        to now their only two options were to break the rule or
+                        give up on the job — which is circumvention pressure, not
+                        a user-education problem. Deleting this button does not
+                        remove a convenience, it restores that pressure.
+
+                        `payoutLockCtx` is the SAME object the chat lock reads, so
+                        a pro who can't message can't call either and the two can
+                        never disagree about why. `canCall` and
+                        `platform_status().calling` are both asked inside the
+                        component — there is no branch here, and no disabled
+                        state, because a Call button that cannot call is exactly
+                        what the three-states rule forbids. */}
+                    <CallButton job={job} ctx={payoutLockCtx} label={`Call ${job.client?.first_name || "your client"}`} />
                   </div>
                 )}
               </div>

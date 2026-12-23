@@ -436,6 +436,47 @@ export type Database = {
         }
         Relationships: []
       }
+      call_log: {
+        Row: {
+          callee_id: string
+          caller_id: string
+          created_at: string
+          id: string
+          job_id: string | null
+          provider_sid: string | null
+          reason: string | null
+          status: string
+        }
+        Insert: {
+          callee_id: string
+          caller_id: string
+          created_at?: string
+          id?: string
+          job_id?: string | null
+          provider_sid?: string | null
+          reason?: string | null
+          status: string
+        }
+        Update: {
+          callee_id?: string
+          caller_id?: string
+          created_at?: string
+          id?: string
+          job_id?: string | null
+          provider_sid?: string | null
+          reason?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "call_log_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       chat_rate_limit: {
         Row: {
           count: number
@@ -3308,6 +3349,21 @@ export type Database = {
       }
       budget_grade: {
         Args: { p_benchmark: number | null; p_budget_mid: number | null }
+        Returns: string
+      }
+      call_block_for: {
+        Args: { p_job_id: string; p_user_id: string }
+        Returns: string
+      }
+      call_log_write: {
+        Args: {
+          p_callee_id: string
+          p_caller_id: string
+          p_job_id: string
+          p_provider_sid?: string | null
+          p_reason?: string | null
+          p_status: string
+        }
         Returns: string
       }
       build_contract_body: { Args: { p_job_id: string }; Returns: string }

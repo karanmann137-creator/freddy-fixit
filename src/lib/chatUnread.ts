@@ -292,3 +292,59 @@ export function chatClosedReason(job: any, ctx?: ChatViewer): string {
     return "Finish your payout setup to message this client. Until Stripe is connected your client can't be charged for this job, so it can't go ahead.";
   return "This job is finished and paid out, so messaging is closed.";
 }
+
+/**
+ * Should a Call button be on this job card at all?
+ *
+ * ⚠️ IT LIVES BESIDE `chatReadOnly` ON PURPOSE AND SHARES ITS FIRST THREE TESTS.
+ * Calling and messaging are two doors onto the same conversation, so a job where
+ * one is closed and the other open is a contradiction the user sees before we
+ * do. Keeping them in one file means the next person to add a lifecycle stage
+ * has both in front of them — the `jobStage.ts` lesson, which existed because
+ * the same four-element list was written out three times in two files.
+ *
+ * ⚠️ THIS IS A SUBSET OF `call_block_for`, NEVER A COPY OF IT, AND THE
+ * DIFFERENCE IS DELIBERATE. The server gate has seventeen branches; this has
+ * four. It hides the button for the things knowable from the job row already in
+ * hand — cancelled, finished and paid out, nobody assigned, the contractor
+ * payout lock — and leaves THREE refusals to the press: both phone-number
+ * branches and the daily cap.
+ *
+ * Those three are left to the press on purpose, not from laziness:
+ *   * They need a `profiles` read per counterparty and a `call_log` count per
+ *     viewer. Hiding on them would mean a round trip per job card to decide
+ *     whether to draw a button, on a dashboard that already loads a list.
+ *   * All three return a sentence that NAMES ITS OWN REMEDY — "Add your mobile
+ *     number in Settings first…", "Jordan hasn't added a phone number…", "Try
+ *     again tomorrow, or send a message instead." That satisfies the
+ *     blocked-and-we-know-why state; the only question was whether the sentence
+ *     arrives before the press or on it, and one press is cheaper than a read
+ *     on every card forever.
+ *   * The cap in particular CANNOT be precomputed honestly — it is a rolling
+ *     24-hour count that can tick over between render and press.
+ * So the Call button is not a control that can never succeed: it is a control
+ * that succeeds, and when it doesn't it says the one thing that fixes it.
+ *
+ * The FOUR tests here are each things the server also refuses, in the same
+ * direction — this never shows a button the server would refuse for a reason it
+ * could have seen, and never hides one the server would have allowed.
+ *
+ * `platform_status().calling` is checked by the BUTTON, not here, because it is
+ * a property of the platform rather than of the job, and this predicate's whole
+ * value is that it answers from a job row with no I/O.
+ */
+export function canCall(job: any, ctx?: ChatViewer): boolean {
+  if (!job) return false;
+  if (job.status === "cancelled") return false;
+  if (job.status === "completed" && job.payment_status === "released") return false;
+  // The counterparty. A job with nobody on the other end has nobody to ring —
+  // the server says "Nobody is assigned to this job yet." and this is the one
+  // branch where hiding is clearly better than explaining, because an unassigned
+  // job's card is already covered in copy about finding a pro.
+  const other = ctx?.viewer === "contractor" ? job.client_id : job.contractor_id;
+  if (!other) return false;
+  // Same payout lock as `chatReadOnly`, same direction, client side never
+  // locked — see that function's docblock for why.
+  if (ctx?.viewer === "contractor" && ctx.payoutsEnabled === false && jobIsLive(job)) return false;
+  return true;
+}
