@@ -434,7 +434,17 @@ ORANGE = re.compile(r"#ea6b14|rgba\(\s*234\s*,\s*107\s*,\s*20\b", re.I)
 # status pill both restated something already on screen a few hundred pixels
 # away, so they went, and their spacing went with them. Closed to the tree in
 # the ship that noticed it -- slack above the measured tree is the defect.
-SPACING_BASELINE = 1452
+# 1452 -> 1432 on 2026-12-22, THIRTEENTH fall. Twenty literals, but only EIGHT
+# of them are this ship's: the post-signup "What happens next" wall (owner: "a
+# large page of text that doesn't clearly show the client what the next steps
+# are") was rewritten as three icon tiles, which deleted the numbered-row
+# layout, its per-row borderTop/padding overrides and the second and third
+# paragraphs on the verify screen; the replacement is on the --ff-s* scale
+# throughout. The other TWELVE were slack already sitting under the ratchet --
+# 3a3074a (the contractor credentials-nag pass) dropped them and left the number
+# where it was. That is exactly the ninth fall's defect, two weeks later, so it
+# is closed here rather than recorded: measure the tree, not your own diff.
+SPACING_BASELINE = 1432
 
 SPACING_PROP = (
     r"(?:gap|rowGap|columnGap|padding|paddingTop|paddingBottom|paddingLeft"

@@ -1,4 +1,4 @@
-import { Ic } from "@/components/Ic";
+import { Ic, type IconName } from "@/components/Ic";
 import VoiceDictate from "@/components/VoiceDictate";
 import PasswordField from "@/components/PasswordField";
 import PhotoPicker from "@/components/PhotoPicker";
@@ -167,57 +167,88 @@ function stashedRefCode(): string {
  * to stop — a promise rendered twice is a promise that ends up made twice,
  * differently. So the steps live here and the caller passes only what differs.
  *
- * ⚠️ THE SPAM LINE IS THE LOAD-BEARING ONE, and it is not padding.
- * In Aug 2026 the GoTrue confirmation mail stopped arriving and three accounts
- * were silently locked out — we found out because one of them phoned. Signup
- * confirmation still travels a different TRANSPORT from everything else we send
- * (SMTP via GoTrue, not the Resend API), and it is the one path nothing in our
- * code can retry into. So this names the second email, says plainly that they
- * cannot sign in until they click it, and tells them to look in spam. The
- * wording deliberately agrees with `client-welcome`, which already says the
- * same three things — a client who reads both should not find them
- * contradicting each other about which email is which.
+ * ⚠️ THE SPAM FOOTNOTE IS LOAD-BEARING AND IS NOT PADDING — it is the Aug 2026
+ * lockout, written down. The full note sits on the element itself at the bottom
+ * of this component, where whoever next shortens this screen will read it
+ * before deleting it.
  */
 function NextSteps({ email, signedIn }: { email: string; signedIn: boolean }) {
-  const row: React.CSSProperties = {
-    display: "flex", gap: ".75rem", alignItems: "flex-start",
-    padding: ".85rem 0", borderTop: "var(--ff-hair-w) solid rgba(var(--ff-fg), .08)",
+  // THREE TILES, NOT THREE PARAGRAPHS (owner, 2026-12-22). This used to be a
+  // numbered list of four-line paragraphs, and the complaint about it was the
+  // right one: a client who has just finished a six-screen form does not read
+  // a wall of text, so the one instruction that actually blocks them (click the
+  // link) was buried in the same weight of prose as everything else. An icon, a
+  // three-word heading and ONE short line each is the same information in a
+  // shape someone skims. The spam line is the exception and moves to a footnote
+  // below rather than a tile — see the warning below for why it stays at all.
+  const tile: React.CSSProperties = {
+    background: "rgba(var(--ff-fg), .04)",
+    border: "var(--ff-hair-w) solid rgba(var(--ff-fg), .1)",
+    borderRadius: "14px", padding: "1.1rem .9rem", textAlign: "center",
+    display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--ff-s2)",
   };
-  const num: React.CSSProperties = {
-    flex: "0 0 auto", width: "26px", height: "26px", borderRadius: "50%",
-    background: "rgba(var(--ff-accent-rgb), .14)", border: "1px solid rgba(var(--ff-accent-rgb), .35)",
-    color: "var(--ff-c10)", fontSize: ".8rem", fontWeight: 600,
-    display: "flex", alignItems: "center", justifyContent: "center", marginTop: "1px",
+  const badge: React.CSSProperties = {
+    width: "46px", height: "46px", borderRadius: "50%",
+    background: "rgba(var(--ff-accent-rgb), .14)",
+    border: "1px solid rgba(var(--ff-accent-rgb), .35)",
+    color: "var(--ff-c10)",
+    display: "flex", alignItems: "center", justifyContent: "center",
   };
-  const body: React.CSSProperties = { fontSize: ".88rem", lineHeight: 1.6, color: "rgba(var(--ff-muted), .75)" };
-  const head: React.CSSProperties = { color: "var(--ff-text)", fontWeight: 600, display: "block", marginBottom: ".15rem" };
+  const stepNo: React.CSSProperties = {
+    fontFamily: "'Bebas Neue',sans-serif", fontSize: ".85rem", letterSpacing: ".12em",
+    color: "rgba(var(--ff-accent-rgb), .85)",
+  };
+  const head: React.CSSProperties = {
+    fontFamily: "'Bebas Neue',sans-serif", fontSize: "1.15rem", letterSpacing: ".04em",
+    color: "var(--ff-text)", lineHeight: 1.1,
+  };
+  const body: React.CSSProperties = { fontSize: ".88rem", lineHeight: 1.5, color: "rgba(var(--ff-muted), .75)" };
 
   // The order is the order things actually happen to them. A signed-in client
   // can open the dashboard right now, so that goes first; someone still waiting
   // on a confirmation link cannot, so for them the email comes first and the
   // dashboard second. Listing a step they can't do yet at the top reads as an
   // instruction that doesn't work.
-  const steps = signedIn
+  const steps: { icon: IconName; t: string; b: React.ReactNode }[] = signedIn
     ? [
-        { t: "Open your dashboard", b: "Estimates land there as pros send them. That's also where you'll pick who you want and message them." },
-        { t: "Watch your email", b: "We'll email you the moment an estimate arrives, so you don't have to keep checking." },
-        { t: "Nothing in your inbox? Check spam", b: <>Our mail comes from <strong>noreply@freddyfixit.ca</strong>. If it landed in spam, marking it "not spam" once keeps the rest coming through.</> },
+        { icon: "clipboard-list", t: "Open your dashboard", b: "Estimates land there as pros send them." },
+        { icon: "bell", t: "Watch your email", b: "We'll ping you the moment one arrives." },
+        { icon: "user-check", t: "Pick your pro", b: "Compare, message, then choose." },
       ]
     : [
-        { t: "Click the link in your email", b: <>We've sent it to <strong>{email}</strong>. Your account isn't active until you click it, so nothing else can happen first.</> },
-        { t: "Can't find it? Check your spam folder", b: <>It comes from <strong>noreply@freddyfixit.ca</strong> and can take a couple of minutes. Still nothing after that, reply to any of our emails or write to <strong>hello@freddyfixit.ca</strong> and we'll sort it out — you won't be stuck.</> },
-        { t: "Then sign in to your dashboard", b: "Your request is already posted and pros can already quote it. The dashboard is where those estimates show up and where you pick one." },
+        { icon: "mail", t: "Open your inbox", b: <>We sent a link to <strong style={{ color: "var(--ff-text)" }}>{email}</strong>.</> },
+        { icon: "check-circle", t: "Click the link", b: "That switches your account on — nothing else can happen first." },
+        { icon: "dollar", t: "See your quotes", b: "Your job is already live with Calgary pros." },
       ];
 
   return (
-    <div style={{ textAlign: "left", background: "rgba(var(--ff-fg), .04)", border: "var(--ff-hair-w) solid rgba(var(--ff-fg), .1)", borderRadius: "12px", padding: "1.25rem 1.4rem", marginBottom: "2rem" }}>
-      <div style={{ fontFamily: "'Bebas Neue',sans-serif", fontSize: "1.3rem", letterSpacing: ".05em", marginBottom: ".35rem" }}>What happens next</div>
-      {steps.map((st, i) => (
-        <div key={st.t} style={i === 0 ? { ...row, borderTop: "none", paddingTop: ".35rem" } : row}>
-          <div style={num}>{i + 1}</div>
-          <div style={body}><strong style={head}>{st.t}</strong>{st.b}</div>
-        </div>
-      ))}
+    <div style={{ marginBottom: "var(--ff-s6)" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))", gap: "var(--ff-s3)" }}>
+        {steps.map((st, i) => (
+          <div key={st.t} style={tile}>
+            <div style={badge}><Ic name={st.icon} size={22} color="currentColor" /></div>
+            <div style={stepNo}>Step {i + 1}</div>
+            <div style={head}>{st.t}</div>
+            <div style={body}>{st.b}</div>
+          </div>
+        ))}
+      </div>
+      {/* ⚠️ THE SPAM LINE IS THE LOAD-BEARING ONE, and it is not padding.
+          In Aug 2026 the GoTrue confirmation mail stopped arriving and three
+          accounts were silently locked out — we found out because one of them
+          phoned. Signup confirmation still travels a different TRANSPORT from
+          everything else we send (SMTP via GoTrue, not the Resend API), and it
+          is the one path nothing in our code can retry into. So it names the
+          sending address, says where to look, and gives a human to write to.
+          It is a FOOTNOTE now rather than a numbered step of its own: the thing
+          it answers ("it hasn't arrived") is not a step in the happy path, and
+          giving it equal weight is what made this screen a wall in the first
+          place. The wording deliberately agrees with `client-welcome`, which
+          already says the same things — a client who reads both should not find
+          them contradicting each other about which email is which. */}
+      <div style={{ ...body, textAlign: "center", marginTop: "var(--ff-s3)" }}>
+        Nothing yet? It comes from <strong style={{ color: "var(--ff-text)" }}>noreply@freddyfixit.ca</strong> and can take a couple of minutes — check your spam folder, or write to <strong style={{ color: "var(--ff-text)" }}>hello@freddyfixit.ca</strong> and we'll sort it out.
+      </div>
     </div>
   );
 }
@@ -1106,9 +1137,16 @@ export default function ClientOnboarding() {
         <div style={{ width:"72px", height:"72px", background:"rgba(var(--ff-accent-rgb), .15)", border:"2px solid rgba(var(--ff-accent-rgb), .4)", borderRadius:"50%", display:"flex", alignItems:"center", justifyContent:"center", margin:"0 auto 2rem" }}>
           <Ic name="mail" size={32} color="var(--ff-c10)" />
         </div>
-        <h1 style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"2.8rem", letterSpacing:".06em", marginBottom:".5rem" }}>Check Your <span style={{ color:"var(--ff-c10)" }}>Email</span></h1>
-        <p style={{ color:"rgba(var(--ff-muted), .7)", marginBottom:".5rem", lineHeight:1.6 }}>We sent a confirmation link to <strong>{form.email}</strong>. Click it to activate your account.</p>
-        <p style={{ color:"rgba(var(--ff-muted), .5)", fontSize:".85rem", marginBottom:"1.75rem", fontWeight:300 }}>Your request is saved — we'll start matching you with contractors right away.{photoFile ? " Once you've verified, you can add your photo from your dashboard." : ""}</p>
+        {/* The headline names the BLOCKER, not the mailbox (owner, 2026-12-22).
+            "Check Your Email" describes an errand; it does not say that nothing
+            else works until it is done, and the two paragraphs under it buried
+            that in prose. "Almost done" is the reassurance and the one sentence
+            under it is the whole instruction. The detail those paragraphs
+            carried — which address we sent to, that the request is already
+            posted — is now a tile each in NextSteps rather than a second and
+            third block of text. */}
+        <h1 style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"2.8rem", letterSpacing:".06em", marginBottom:".5rem" }}>Almost <span style={{ color:"var(--ff-c10)" }}>Done!</span></h1>
+        <p style={{ color:"rgba(var(--ff-muted), .7)", marginBottom:"var(--ff-s6)", lineHeight:1.6 }}>Confirm your email before you can access your quotes.{photoFile ? " Once you have, you can add your photo from your dashboard." : ""}</p>
         <NextSteps email={form.email} signedIn={false} />
         <button style={{ ...s.navBtn, background:"var(--ff-c10)", color:"#fff", maxWidth:"260px", margin:"0 auto" }} onClick={() => setLocation("/login")}>Go to Sign In →</button>
       </div>
