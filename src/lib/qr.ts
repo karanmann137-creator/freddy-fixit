@@ -22,8 +22,8 @@
 //   * Byte mode only. A URL is bytes; alphanumeric mode would encode our
 //     lowercase path as bytes anyway.
 //   * ECC level M (~15% recovery). L scans no better on a clean screen and
-//     recovers less from a fingerprint or a glare streak; Q and H cost版
-//     modules we would rather spend on size.
+//     recovers less from a fingerprint or a glare streak; Q and H spend modules
+//     on recovery we would rather spend on keeping the code small.
 //   * Versions 1-6 cap the payload at 106 bytes. Our link is ~75
 //     ("https://freddyfixit.ca/client-dashboard?job=" + a 36-char uuid), so v5
 //     is what actually renders, with room to spare. Stopping at 6 removes the
@@ -204,12 +204,12 @@ function penalty(grid: Uint8Array, size: number): number {
  *
  * Returns a square grid of 0/1 (1 = dark) and its side length in modules. The
  * caller is responsible for the quiet zone — four modules of background on every
- * side, which is part of the spec and not optional: a QR flush against a dark
- * card边 does not scan.
+ * side, which is part of the spec and not optional: a QR flush against the dark
+ * edge of a card does not scan.
  *
  * @throws if the UTF-8 encoding of `text` exceeds QR_MAX_BYTES.
  */
-export function encodeQR(text: string): { size: number; grid: Uint8Array } {
+export function encodeQR(text: string): { size: number; grid: Uint8Array; mask: number } {
   const data = new TextEncoder().encode(text);
   if (data.length > QR_MAX_BYTES) {
     throw new Error("QR payload too long: " + data.length + " bytes, max " + QR_MAX_BYTES);
@@ -312,10 +312,12 @@ export function encodeQR(text: string): { size: number; grid: Uint8Array } {
   // Reserve the two format-information strips before laying data. Colour is
   // written after a mask is chosen; marking them fixed now is what keeps the
   // data stream from running through them.
-  for (let i = 0; i < 9; i++) {
-    if (!fixed[6 * size + i]) set(6, i, 0);        // hmm: row 6 is timing; guarded
-    if (!fixed[i * size + 6]) set(i, 6, 0);
-  }
+  //
+  // The strips are ROW 8 and COLUMN 8 — never row 6 or column 6, which are the
+  // timing patterns and are already fixed above. Each `if (!fixed[...])` guard
+  // is there for exactly the two crossings (row 8 × column 6, row 6 × column 8)
+  // where a format strip runs over a timing module: timing wins, because its
+  // colour is load-bearing for the scanner's grid alignment.
   for (let i = 0; i < 9; i++) {
     if (!fixed[8 * size + i]) set(8, i, 0);
     if (!fixed[i * size + 8]) set(i, 8, 0);
@@ -336,7 +338,9 @@ export function encodeQR(text: string): { size: number; grid: Uint8Array } {
   const dataCells: Array<[number, number]> = [];
   for (let right = size - 1; right >= 1; right -= 2) {
     if (right === 6) right = 5; // the vertical timing column is never a data column
-    const upward = ((size - 1 - right) >> 1) % 2 === 0;
+    // Direction alternates per column pair. Keyed off `right` itself, not off a
+    // loop counter, because the 6→5 skip above breaks the counter's parity.
+    const upward = ((right + 1) & 2) === 0;
     for (let step = 0; step < size; step++) {
       const r = upward ? size - 1 - step : step;
       for (const c of [right, right - 1]) {
@@ -366,23 +370,36 @@ export function encodeQR(text: string): { size: number; grid: Uint8Array } {
     const sc = penalty(trial, size);
     if (sc < bestScore) { bestScore = sc; best = m; bestGrid = trial; }
   }
-  void best;
-  return { size, grid: bestGrid! };
+  // `mask` is returned ONLY so check_qr.py can assert it against the reference
+  // encoder. Nothing in the app reads it, and nothing should: two encoders can
+  // pick different masks and both scan. A mismatch is a bug in a penalty rule,
+  // which is worth knowing about, not a bug in the code that renders.
+  return { size, grid: bestGrid!, mask: best };
 }
 
-/** Stamp the 15 format bits into both strips. */
+/**
+ * Stamp the 15 format bits into both strips.
+ *
+ * ⚠️ THE LAYOUT IS NOT SYMMETRIC, so a transposed copy of it is a real bug and
+ * not a rotation: the low bits of copy 1 run DOWN column 8 and the high bits run
+ * LEFT along row 8, while copy 2 reverses that — low bits along row 8 at the
+ * right edge, high bits up column 8 at the bottom. Writing (row, col) the wrong
+ * way round produces a code that still looks like a QR and never scans. Indices
+ * below are `row * size + col`, and they are asserted module-for-module against
+ * a reference encoder by tools/check_qr.py.
+ */
 function writeFormat(g: Uint8Array, size: number, mask: number) {
   const f = formatBits(mask);
   const bit = (i: number) => (f >>> i) & 1;
-  // Strip 1 — around the top-left finder.
-  for (let i = 0; i <= 5; i++) g[8 * size + i] = bit(i);
-  g[8 * size + 7] = bit(6);
-  g[8 * size + 8] = bit(7);
-  g[7 * size + 8] = bit(8);
-  for (let i = 9; i <= 14; i++) g[(14 - i) * size + 8] = bit(i);
-  // Strip 2 — split between the other two finders.
-  for (let i = 0; i <= 7; i++) g[(size - 1 - i) * size + 8] = bit(i);
-  for (let i = 8; i <= 14; i++) g[8 * size + (size - 15 + i)] = bit(i);
+  // Copy 1 — wrapped around the top-left finder.
+  for (let i = 0; i <= 5; i++) g[i * size + 8] = bit(i);          // col 8, rows 0-5
+  g[7 * size + 8] = bit(6);                                        // col 8, row 7
+  g[8 * size + 8] = bit(7);                                        // the corner
+  g[8 * size + 7] = bit(8);                                        // row 8, col 7
+  for (let i = 9; i <= 14; i++) g[8 * size + (14 - i)] = bit(i);   // row 8, cols 5-0
+  // Copy 2 — split between the other two finders.
+  for (let i = 0; i <= 7; i++) g[8 * size + (size - 1 - i)] = bit(i);   // row 8, right edge
+  for (let i = 8; i <= 14; i++) g[(size - 15 + i) * size + 8] = bit(i); // col 8, bottom
 }
 
 /**

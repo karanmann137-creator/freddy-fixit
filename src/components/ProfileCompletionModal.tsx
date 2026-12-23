@@ -21,6 +21,18 @@ import { getDismissals, dismiss } from "@/lib/dismissals";
 // asked for X to mean gone, so it is recorded against the account. One
 // consequence, accepted: a contractor who already dismissed it in this browser
 // sees it once more, since the old flag was never on the server to migrate.
+//
+// ⚠️ 2026-12-22, owner: PAYOUTS IS THE ONE ITEM THAT CANNOT BE DISMISSED. It is
+// not a profile nicety, it is a blocker on the client's side of the platform —
+// `contract_ready()`'s fifth reason requires `contractors.stripe_payouts_enabled`,
+// so until this pro connects a bank account NO CLIENT CAN BE CHARGED FOR THEIR
+// JOB AT ALL. The deposit cannot be taken, so the job cannot start, so the pro
+// cannot be hired, and from their side it looks like the platform simply has no
+// work. Permanently silencing that prompt would hide the single thing standing
+// between them and every job on the board. So while payouts is owed the popup
+// returns on every dashboard load, and no dismissal key is written for a gap set
+// containing it — a key with "payouts" in it would also, via the superset test
+// below, silence some smaller set later on.
 const PREFIX = "profile_modal:";
 
 type Item = { key: string; label: string; detail: string };
@@ -43,7 +55,11 @@ export default function ProfileCompletionModal({
     if (!ready) return [];
     const list: Item[] = [];
     if (!contractor?.stripe_payouts_enabled) {
-      list.push({ key: "payouts", label: "Set up your payouts", detail: "Connect your bank through Stripe so we can pay you the moment a job is confirmed done." });
+      list.push({
+        key: "payouts",
+        label: "Set up your payouts — you can't be hired without it",
+        detail: "Clients pay through the platform, so until your bank is connected we can't take their deposit — which means they can't book you, even if they pick you. It takes about 3 minutes with Stripe, and you'll be paid in full the moment a job is confirmed done.",
+      });
     }
     // ⚠️ 2026-12-20: this read `!has_liability_insurance || !licensed` — an OR,
     // demanding BOTH, while the dashboard's own `contractorGaps()` asked for
@@ -76,8 +92,14 @@ export default function ProfileCompletionModal({
   // items and nothing else — a brand-new gap can still raise it once.
   const gapKey = useMemo(() => PREFIX + items.map(i => i.key).sort().join(","), [items]);
 
+  // Read off the SAME flag the item is built from, so the prompt that keeps
+  // returning and the reason it keeps returning can never disagree.
+  const payoutsOwed = ready && !contractor?.stripe_payouts_enabled;
+
   useEffect(() => {
     if (!ready || items.length === 0) return;
+    // Payouts owed: show it, every time, without asking the dismissal store.
+    if (payoutsOwed) { setOpen(true); return; }
     let dead = false;
     // `contractors.id` IS the user id.
     getDismissals(contractor?.id).then(d => {
@@ -106,7 +128,12 @@ export default function ProfileCompletionModal({
   // makes "if they x them then dont show up again" true of all four.
   const close = () => {
     setOpen(false);
-    dismiss(contractor?.id, gapKey);
+    // No key while payouts is owed. Writing one would not only settle THIS set —
+    // the superset test above would read it later as covering any smaller set
+    // inside it, so a "payouts,company" key would silence the company prompt
+    // forever too. Closing is therefore a dismissal for everything EXCEPT the
+    // one item that blocks being hired, which simply comes back next load.
+    if (!payoutsOwed) dismiss(contractor?.id, gapKey);
   };
   // ⚠️ This used to `setLocation("/contractor-dashboard")`, and the client half
   // `setLocation("/client-dashboard")` — the path the person is ALREADY on,
@@ -137,9 +164,11 @@ export default function ProfileCompletionModal({
         <span className="ffu-grab" aria-hidden="true" />
         <button onClick={close} aria-label="Close" style={{ position:"absolute", top:".7rem", right:".9rem", background:"none", border:"none", color:"rgba(var(--ff-muted), .6)", fontSize:"1.4rem", lineHeight:1, cursor:"pointer", fontFamily:"inherit" }}>×</button>
 
-        <h3 style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.7rem", letterSpacing:".02em", margin:"0 0 .35rem", color:"var(--ff-text)" }}>Finish setting up your profile</h3>
+        <h3 style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.7rem", letterSpacing:".02em", margin:"0 0 .35rem", color:"var(--ff-text)" }}>{payoutsOwed ? "You can't be hired yet" : "Finish setting up your profile"}</h3>
         <p style={{ fontSize:".92rem", lineHeight:1.5, color:"rgba(var(--ff-muted), .85)", margin:"0 0 1.1rem" }}>
-          A couple of things still need your attention before you're fully ready to take jobs and get paid:
+          {payoutsOwed
+            ? "Clients can see you, but they can't book you until your payouts are connected. This is the one step standing between you and every job on the board:"
+            : "A couple of things still need your attention before you're fully ready to take jobs and get paid:"}
         </p>
 
         <div style={{ display:"flex", flexDirection:"column", gap:".6rem", marginBottom:"1.1rem" }}>
@@ -163,7 +192,7 @@ export default function ProfileCompletionModal({
         </div>
 
         <button onClick={primary} style={{ width:"100%", padding:".85rem 1rem", background:"var(--ff-c10)", color:"#fff", border:"none", borderRadius:"10px", fontFamily:"'DM Sans',sans-serif", fontWeight:700, fontSize:".95rem", cursor:"pointer", marginBottom:".55rem" }}>{primaryLabel}</button>
-        <button onClick={close} style={{ width:"100%", padding:".6rem", background:"rgba(var(--ff-fg), .06)", color:"rgba(var(--ff-muted), .8)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"9px", fontFamily:"inherit", fontSize:".85rem", cursor:"pointer" }}>I'll do it later</button>
+        <button onClick={close} style={{ width:"100%", padding:".6rem", background:"rgba(var(--ff-fg), .06)", color:"rgba(var(--ff-muted), .8)", border:"var(--ff-hair-w) solid rgba(var(--ff-fg), .12)", borderRadius:"9px", fontFamily:"inherit", fontSize:".85rem", cursor:"pointer" }}>{payoutsOwed ? "Remind me next time" : "I'll do it later"}</button>
       </div>
     </div>
   );
