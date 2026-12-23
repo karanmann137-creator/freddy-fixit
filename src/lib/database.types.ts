@@ -16,6 +16,12 @@
 // cannot call either; the entries exist so a future caller is described correctly.
 // `interval` has no precedent in this file -- owner_alert_is_new.p_heartbeat is the only
 // interval argument in the schema -- and the generator types it `unknown`.
+// Hand-patched 20261222, same way, for sms_kick_notification -- the notification->SMS
+// bridge's kicker, added by 20261222_sms_notification_bridge. service_role-only, so the
+// browser cannot call it. Its trigger function sms_on_notification is deliberately NOT
+// here: the generator omits `returns trigger` functions entirely (prevent_role_escalation
+// and handle_new_user are absent for the same reason), so adding it by hand would put a
+// line in this file that the next real regeneration deletes.
 // One post-processing step: every RPC argument also accepts null, because Postgres
 // does and the app passes null deliberately (omitting an argument instead would
 // change which function signature PostgREST resolves).
@@ -4139,6 +4145,17 @@ export type Database = {
         Returns: string
       }
       sms_e164: { Args: { p_phone: string | null }; Returns: string }
+      sms_kick_notification: {
+        Args: {
+          p_body: string | null
+          p_job_id: string | null
+          p_notification_id: string | null
+          p_title: string | null
+          p_type: string | null
+          p_user_id: string | null
+        }
+        Returns: undefined
+      }
       sms_kick_verify: { Args: { p_user_id: string | null }; Returns: undefined }
       sms_kind_allowed: { Args: { p_kind: string | null }; Returns: boolean }
       sms_log_write: {

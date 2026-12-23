@@ -3,6 +3,7 @@ import { supabase } from "@/lib/supabase";
 import DeleteAccount from "@/components/DeleteAccount";
 import TwoStepPanel from "@/components/TwoStepPanel";
 import BlockedPeople from "@/components/BlockedPeople";
+import TextUpdates from "@/components/TextUpdates";
 import ReferralCard from "@/components/ReferralCard";
 import {
   getTheme, setTheme, getTextScale, setTextScale,
@@ -139,6 +140,14 @@ export function SettingsPanel({ role }: { role: Role }) {
       {role && (
         <>
           <TwoStepPanel />
+
+          {/* How we reach you. It renders NOTHING when SMS is off platform-wide
+              or the account has no mobile number to text, so it costs nothing
+              until it has something to offer — see TextUpdates.tsx. This is the
+              ONLY caller of sms_set_opt_in anywhere; drop it and the entire SMS
+              feature becomes unreachable again, which is why it is needled in
+              tools/check_mounts.py. */}
+          <TextUpdates />
 
           {/* The way back out of a block (App Store guideline 1.2). It renders
               NOTHING unless there is something blocked or the read failed, so

@@ -1600,6 +1600,13 @@ CREATE TRIGGER messages_block_guard BEFORE INSERT ON public.messages FOR EACH RO
 CREATE TRIGGER messages_chat_guard BEFORE INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION chat_guard();
 CREATE TRIGGER notify_new_message AFTER INSERT ON public.messages FOR EACH ROW EXECUTE FUNCTION notify_new_message();
 CREATE TRIGGER "send-notification-email" AFTER INSERT ON public.notifications FOR EACH ROW WHEN (((new.type = ANY (ARRAY['health_alert'::text, 'sms_cap_alert'::text])) OR (NOT outbound_paused()))) EXECUTE FUNCTION supabase_functions.http_request('https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-notification', 'POST', '{"Content-type":"application/json"}', '{}', '5000');
+-- 20261222, appended surgically (see functions.sql's header): the notification->SMS
+-- bridge. It carries NO `WHEN` clause, unlike its email sibling above, and that is
+-- deliberate -- the pause and every other refusal is asked inside
+-- sms_kick_notification via notify_suppressed() and sms_account_blocked(), so the
+-- gate is readable in one place in plpgsql instead of split between a trigger
+-- predicate and a function body.
+CREATE TRIGGER sms_on_notification_insert AFTER INSERT ON public.notifications FOR EACH ROW EXECUTE FUNCTION sms_on_notification();
 CREATE TRIGGER client_welcome_email AFTER INSERT ON public.profiles FOR EACH ROW WHEN ((new.role = 'client'::text)) EXECUTE FUNCTION send_client_welcome();
 CREATE TRIGGER trg_assign_referral_code BEFORE INSERT ON public.profiles FOR EACH ROW EXECUTE FUNCTION assign_referral_code();
 CREATE TRIGGER trg_prevent_role_escalation BEFORE INSERT OR UPDATE ON public.profiles FOR EACH ROW EXECUTE FUNCTION prevent_role_escalation();

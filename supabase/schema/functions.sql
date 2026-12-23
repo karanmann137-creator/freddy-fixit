@@ -13,6 +13,20 @@
 -- Everything else in this file still dates from the 2026-12-08 regenerate.
 -- ship.py's deletion gate greps this file, so a surgical append must be exact:
 -- diff it, never assume it.
+--
+-- ⚠️ 20261222, same day, same method, THREE more: sms_kick_notification and
+-- sms_on_notification appended and sms_status replaced, for the notification->SMS
+-- bridge (20261222_sms_notification_bridge). All three were md5-checked against
+-- pg_get_functiondef() with <ANON_KEY> substituted back -- edc85f43/4778 bytes,
+-- f46aa04f/867, 61870524/1166 -- so they are the live text, not the migration's
+-- idea of it. The bridge's TRIGGER (sms_on_notification_insert on
+-- public.notifications) lives in tables.sql, not here; a function appended
+-- without its trigger would read as dead code to the next person.
+--
+-- The count line below is the 2026-12-08 figure and is NOT bumped by a surgical
+-- append, because the generator's count and a grep of this file already
+-- disagreed by one before any of these landed. Count the CREATE lines if you
+-- need a number; do not trust this one.
 
 -- 275 functions in schema public
 
@@ -9649,6 +9663,99 @@ begin
 end;
 $function$;
 
+-- sms_kick_notification(p_user_id uuid, p_type text, p_title text, p_body text, p_job_id uuid, p_notification_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_kick_notification(p_user_id uuid, p_type text, p_title text, p_body text, p_job_id uuid, p_notification_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_role   text;
+  v_link   text;
+  v_msg    text;
+  v_max    int;
+  v_prefix constant text := 'Freddy Fix It: ';
+begin
+  if p_user_id is null then return; end if;
+
+  -- Policy before people, the same order `sms_send_allowed` uses: a kind that
+  -- never texts must not cause a single per-user lookup.
+  if not public.sms_kind_allowed(p_type) then return; end if;
+
+  -- The pause, asked the shared way. No kind on the allow list is a broadcast
+  -- today, so this cannot fire yet — it is here so that the day a broadcast
+  -- kind is added to that list, the pause covers it through this path too.
+  -- Without it, this trigger would be exactly the "a new net.http_post in a
+  -- function body is a pause bypass" case CLAUDE.md names.
+  if public.notify_suppressed(p_type) then return; end if;
+
+  -- The one authority on whether this person can be texted at all.
+  if public.sms_account_blocked(p_user_id) is not null then return; end if;
+
+  -- ---- The message.
+  -- A text has no subject line and no link preview, so the title and the body
+  -- are joined into one sentence rather than stacked. The content is passed
+  -- through unchanged: a notification body is written for a human already and
+  -- rewriting it here would create a second voice for the same event.
+  v_msg := btrim(coalesce(p_title, ''));
+  if btrim(coalesce(p_body, '')) <> '' then
+    v_msg := case when v_msg = '' then '' else v_msg || ': ' end || btrim(p_body);
+  end if;
+  if v_msg = '' then return; end if;   -- nothing to say; say nothing
+
+  select p.role into v_role from public.profiles p where p.id = p_user_id;
+  v_link := 'https://freddyfixit.ca/'
+         || case when v_role = 'contractor' then 'contractor-dashboard'
+                 else 'client-dashboard' end;
+
+  -- `send-sms` enforces BODY_MAX = 300 and appends " Reply STOP to opt out."
+  -- (23 characters) to the first text a number ever receives. An over-long
+  -- body is refused there, which would show up as silence rather than as a
+  -- truncated text, so the trimming happens HERE where the budget is known.
+  -- 270 leaves the footer its room on every send, not just the first.
+  --
+  -- The ellipsis is three ASCII periods on purpose. A single "…" is outside
+  -- GSM-7, which would push the whole message into UCS-2 and halve the
+  -- per-segment character count — a cosmetic character silently doubling the
+  -- cost and the filtering risk of every truncated text we send.
+  v_max := 270 - length(v_prefix) - length(v_link) - 1;
+  if length(v_msg) > v_max then
+    v_msg := btrim(left(v_msg, v_max - 3)) || '...';
+  end if;
+
+  perform net.http_post(
+    url := 'https://kvypmjxbbaaknvddwwai.supabase.co/functions/v1/send-sms',
+    headers := jsonb_build_object(
+      'Content-Type','application/json',
+      'Authorization','Bearer <ANON_KEY>',
+      'x-ff-internal', coalesce(public.issue_internal_token('edge-internal'), '')),
+    body := jsonb_build_object(
+      'user_id',    p_user_id::text,
+      'kind',       lower(btrim(p_type)),
+      'body',       v_prefix || v_msg || ' ' || v_link,
+      'job_id',     p_job_id,
+      -- ⚠️ THIS IS A RETRY GUARD, NOT A THROTTLE, AND THE DIFFERENCE IS THE
+      -- WHOLE DESIGN. `sms_log_dedupe_key_uniq` is UNIQUE on `dedupe_key`
+      -- WHERE `status = 'sent'`, so keying on the notification id means one
+      -- text per notification row and no more. It deliberately does NOT key
+      -- on (type, user, job): every emitter upstream already carries its own
+      -- throttle — `message_email_log` holds ~15 minutes per (job, recipient),
+      -- `reminder_log` holds the 24h/3d/7d balance ladder one rung at a time,
+      -- `owner_alert_is_new` holds 7 days — and a second throttle layered on
+      -- top would swallow the later rungs of exactly the ladders those
+      -- throttles were built to pace. Inherit the throttle; do not invent one.
+      'dedupe_key', 'notif:' || p_notification_id::text),
+    -- pg_net defaults to 5s and send-sms makes two round trips to Twilio.
+    timeout_milliseconds := 20000
+  );
+exception when others then
+  -- A failed kick must never cost the notification row or the email that goes
+  -- with it. Those are the durable half; the text is the nice-to-have.
+  raise warning 'sms_kick_notification failed for %: %', p_notification_id, sqlerrm;
+end;
+$function$;
+
 -- sms_kick_verify(p_user_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.sms_kick_verify(p_user_id uuid)
  RETURNS void
@@ -9821,6 +9928,30 @@ begin
     'pct',    case when v_cap > 0 then round(100.0 * coalesce(v_sent, 0) / v_cap) else 0 end,
     'at_cap', coalesce(v_sent, 0) >= v_cap
   );
+end;
+$function$;
+
+-- sms_on_notification()   grants: {postgres=X/postgres,service_role=X/postgres}
+CREATE OR REPLACE FUNCTION public.sms_on_notification()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+begin
+  -- A second exception block around a function that already has one. It is not
+  -- belt-and-braces about the same failure: the kicker's handler cannot catch
+  -- the kicker being ABSENT, which is the state a half-applied migration
+  -- leaves behind. Without this, that state would turn every notification
+  -- insert on the platform into an error — the bell, the email and the job
+  -- event all lost to a text message.
+  begin
+    perform public.sms_kick_notification(
+      new.user_id, new.type, new.title, new.body, new.job_id, new.id);
+  exception when others then
+    raise warning 'sms_on_notification failed for %: %', new.id, sqlerrm;
+  end;
+  return new;
 end;
 $function$;
 
@@ -10118,6 +10249,8 @@ begin
 
   return jsonb_build_object(
     'signed_in',    true,
+    'enabled',      coalesce((select (value #>> '{}')::boolean from public.platform_settings
+                               where key = 'sms_enabled'), false),
     'has_phone',    v_phone is not null,
     'phone',        v_phone,
     'opted_in',     v_c.opt_in_at is not null

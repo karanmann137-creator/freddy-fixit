@@ -26,20 +26,32 @@
 // from, and this is the browser, which cannot authorise a transfer in any case.
 //
 // ── TWO WAYS TO ASK, BECAUSE ONLY ONE OF THEM WORKS AT THE DOOR ──────────────
-// The ask (the button) goes through the platform: bell + email, and a text when
-// `sms_enabled` flips — none of which is any use when the client is standing
+// The ask (the button) goes through the platform: bell + email + a text to a
+// client who has opted in — none of which is any use when the client is standing
 // right there with a phone in their hand. The QR is the half that works with no
 // messaging infrastructure at all: they point their camera at the contractor's
 // screen and land on their own dashboard with the balance in front of them.
 //
 // ⚠️ THE BUTTON'S SUCCESS MESSAGE NAMES THE CHANNELS THAT ACTUALLY FIRED, AND
-// THAT WORDING IS LOAD-BEARING. `sms_enabled` is false, and nothing bridges a
-// notification row to `send-sms`, so a message promising "we've texted them"
-// would be a lie the contractor would discover at the client's silence. It says
-// bell and email, which is what a `balance_owed` INSERT really does: the
-// Database Webhook on `public.notifications` emails it because `balance_owed`
-// is deliberately absent from `EMAIL_HANDLED_ELSEWHERE` in `send-notification`.
-// When SMS comes on, this sentence changes in the same ship as the bridge.
+// THAT WORDING IS LOAD-BEARING. It used to say bell and email only, because
+// `sms_enabled` was false and nothing bridged a notification row to `send-sms`
+// — a message promising "we've texted them" would have been a lie the
+// contractor discovered at the client's silence. Both halves landed 20261222
+// (`sms_on_notification_insert` on `public.notifications`, and the Settings
+// opt-in card that is the only way anyone can consent), so the sentence now
+// names the text too — CONDITIONALLY, and that is not hedging.
+//
+// The text is conditional on something THIS BROWSER CANNOT KNOW: the kick is a
+// fire-and-forget `net.http_post` from a trigger, so at the moment the RPC
+// returns, nobody — not the trigger, not `request_job_balance` — knows whether
+// Twilio accepted it, and most clients have not opted in at all. "and a text,
+// if they've turned texts on" is the only form that is true in both cases.
+// Asking the server to resolve it would mean `request_job_balance` reporting on
+// a POST it does not wait for, which is a promise no caller could keep.
+//
+// Bell and email stay unconditional: the Database Webhook on
+// `public.notifications` emails `balance_owed` because it is deliberately
+// absent from `EMAIL_HANDLED_ELSEWHERE` in `send-notification`.
 //
 // ── NO QR PACKAGE ────────────────────────────────────────────────────────────
 // `src/lib/qr.ts` is ~420 lines of encoder rather than a dependency because the
@@ -96,7 +108,8 @@ export default function CollectPayment({ job, onError }: {
       if (r.ok) {
         setSent("Asked. " + (job.client?.first_name || "Your client")
           + " just got a notification and an email with a link to pay $"
-          + Number(r.owed ?? owed).toFixed(2) + ".");
+          + Number(r.owed ?? owed).toFixed(2)
+          + " — and a text, if they've turned texts on.");
       } else {
         // The server's own sentence, shown as written. Branching on its wording
         // is how "a platform settlement delay" once got reported to a client as

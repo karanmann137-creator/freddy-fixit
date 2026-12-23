@@ -629,7 +629,18 @@ INVARIANTS = {
     # Settings. There is no error, no empty state, and nothing in the data to
     # find afterwards: `user_blocks` looks identical whether or not the person
     # can see it. An irreversible-by-accident block is worse than no block.
-    "src/components/SettingsModal.tsx": ["<BlockedPeople />"],
+    # 20261222: <TextUpdates /> rides in the same entry because its absence is
+    # the same shape and worse. `sms_set_opt_in` is called from NOWHERE ELSE in
+    # the tree -- this card is the entire consent surface -- so dropping the
+    # mount does not disable SMS, it makes consent UNASKABLE while every other
+    # part of the feature goes on working perfectly: the trigger fires, the
+    # kicker runs, `sms_account_blocked` answers "has not asked for texts", and
+    # that refusal is CORRECT. 0 rows in `sms_consent` against 32 phoned
+    # accounts is exactly what this looked like for the five weeks before the
+    # mount existed, and nobody read it as a missing button -- which is the
+    # whole argument for the needle. A person already opted in loses their only
+    # way to turn it OFF, which is the half with a legal edge on it.
+    "src/components/SettingsModal.tsx": ["<BlockedPeople />", "<TextUpdates />"],
     # 2026-12-07: the server's stage price, and it earns its place on the
     # membership test more cleanly than almost anything above it, because the
     # fallback that makes a failed read safe swallows a MISSING read identically.
