@@ -37,6 +37,7 @@ import { jobBalanceDue, jobAwaitingBalance, jobFullyFunded } from "@/lib/jobFund
 import { priceChangeMath, pcMoney, pcRateLabel } from "@/lib/priceChange";
 import JobsCalendar from "@/components/JobsCalendar";
 import JobTimer from "@/components/JobTimer";
+import CollectPayment from "@/components/CollectPayment";
 import JobChecklist from "@/components/JobChecklist";
 import JobPhotos, { photosMissing } from "@/components/JobPhotos";
 import { canWithdraw } from "@/lib/jobRules";
@@ -3325,7 +3326,22 @@ export default function ContractorDashboard() {
                           {awaitingBalance(job) && (
                             <div {...jobAnchor(A_BALANCE, { background:"rgba(var(--ff-accent-rgb), .08)", border:"1px solid rgba(var(--ff-accent-rgb), .18)", borderRadius:"10px", padding:".7rem .8rem", fontSize:".82rem", color:"var(--ff-text)", lineHeight:1.5 })}>
                               <Ic name="dollar" size={13} color="var(--ff-c10)" style={{ marginRight:4 }} />
-                              <strong>{"The client still owes $" + jobBalanceDue(job).toFixed(2) + "."}</strong> They paid a deposit to book you and pay the rest now the work is done. They can't confirm — and your payout can't be released — until that balance is in. We've asked them for it; a friendly message from you usually speeds it up.
+                              <strong>{"The client still owes $" + jobBalanceDue(job).toFixed(2) + "."}</strong> They paid a deposit to book you and pay the rest now the work is done. They can't confirm — and your payout can't be released — until that balance is in.
+                              {/* ⚠️ This card used to end "a friendly message from you
+                                  usually speeds it up" — advice, with no control attached
+                                  to it, on the one screen where the contractor is often
+                                  standing next to the person who can clear the balance.
+                                  The control below is that button. It hides on the same
+                                  `awaitingBalance(job)` predicate as the sentence above,
+                                  so the ask and the explanation can never disagree.
+
+                                  ⚠️ This comment deliberately does NOT spell the mounted
+                                  tag. check_mounts.py does not strip comments, so the
+                                  first draft of this note SATISFIED its own needle and
+                                  the backwards test passed with the button deleted --
+                                  the exact trap recorded at `clientTurn` in that file.
+                                  A needle a comment can satisfy is not a needle. */}
+                              <CollectPayment job={job} onError={m => notify(m)} />
                             </div>
                           )}
                           <JobPhotos job={job} role="contractor" onError={m => notify(m)} onSaved={(kind, path) => patchJobPhoto(job.id, kind, path)} />

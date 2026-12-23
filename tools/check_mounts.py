@@ -255,6 +255,22 @@ INVARIANTS = {
         # stage plan and marking a stage complete. See the ClientDashboard
         # entry for why the absence is invisible.
         "<MilestonePanel",
+        # 2026-12-22: "Collect payment now" -- the pro's only control for the
+        # balance that is blocking their own payout. Textbook membership: the
+        # surrounding `awaitingBalance(job)` card still renders, still names the
+        # amount, still explains that the payout waits on it, and typecheck is
+        # happy -- so the absence reads as the card the sentence has ALWAYS been,
+        # not as a missing feature. Nobody looking at the screen can tell that a
+        # button was meant to be there.
+        #
+        # Worse than a plain missing button, and this is the reason it is here
+        # rather than in a doc: the ask is throttled on run_reminders() step 8's
+        # own reminder_log key, so a pro with no button falls back to the 24h ->
+        # 3d -> 7d cron ladder and the job sits for a day before anyone asks --
+        # which is the exact pre-2026-12-22 behaviour this shipped to fix. A
+        # regression that restores the old behaviour exactly is the hardest kind
+        # to notice, because the platform looks like it is working.
+        "<CollectPayment",
         # 2026-12-19: the contractor's ENTIRE navigation on a phone, the same
         # breakpoint-invisible shape as the client's entry above -- the sidebar
         # is rendered only when `!narrow`, so losing this leaves a phone with no

@@ -3971,6 +3971,7 @@ export type Database = {
       }
       prune_alert_throttle_log: { Args: never; Returns: undefined }
       prune_rate_limit_hits: { Args: never; Returns: undefined }
+      purge_old_notifications: { Args: never; Returns: undefined }
       push_live: { Args: { p_user_id: string | null }; Returns: boolean }
       recompute_contractor_stats: {
         Args: { p_contractor: string | null }
@@ -4003,6 +4004,7 @@ export type Database = {
         Args: { p_detail?: string | null; p_message_id: string | null; p_reason: string | null }
         Returns: Json
       }
+      request_job_balance: { Args: { p_job_id: string }; Returns: Json }
       request_quote_revision: {
         Args: {
           p_amount: number | null

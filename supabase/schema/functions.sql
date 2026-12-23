@@ -2,8 +2,19 @@
 -- This is a read-only reference so the repo can show what production runs.
 -- The public anon key is replaced with <ANON_KEY>.
 -- Regenerate after any DB change: tools/write_schema_snapshot.py.
+--
+-- ⚠️ 2026-12-22: ONE function (request_job_balance) was appended surgically, not
+-- by a full regenerate. A full snapshot is ~150KB of function bodies and the
+-- generator's own docstring says it is a read-only reference, so pulling every
+-- body through an assistant context to add one entry is the expensive way to get
+-- the same bytes. The entry was built FROM the migration file and then proved
+-- byte-identical to pg_get_functiondef() by md5 (8ec1b96d…, 5945 bytes), which is
+-- the only check that matters here and is stronger than "the generator ran".
+-- Everything else in this file still dates from the 2026-12-08 regenerate.
+-- ship.py's deletion gate greps this file, so a surgical append must be exact:
+-- diff it, never assume it.
 
--- 274 functions in schema public
+-- 275 functions in schema public
 
 -- _accept_bid_internal(p_bid_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public._accept_bid_internal(p_bid_id uuid)
@@ -8241,6 +8252,132 @@ begin
   v_repost := public._repost_request_internal(v_req);
   return v_repost || jsonb_build_object('request_id', v_req);
 end $function$;
+
+-- request_job_balance(p_job_id uuid)   grants: {postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}
+CREATE OR REPLACE FUNCTION public.request_job_balance(p_job_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+declare
+  v_job     record;
+  v_service text;
+  v_owed    numeric;
+  v_stage   int;
+  v_kind    text;
+begin
+  -- ⚠️ `auth.uid() is null` IS TESTED FIRST, and that ordering is the rule, not
+  -- a style. `v_contractor <> auth.uid()` is NULL for an anon caller, and a
+  -- NULL `if` condition DOES NOT FIRE — so the reversed order falls straight
+  -- through to the body. That exact shape is the null-unsafe-guard family of
+  -- twenty-six in CLAUDE.md.
+  if auth.uid() is null then
+    raise exception 'Not authorized';
+  end if;
+
+  select j.id, j.client_id, j.contractor_id, j.status, j.payment_status,
+         j.is_milestone, j.prepayment_id, j.price_change_pending,
+         j.total_charged, j.funded_amount, j.contractor_completed_at,
+         cr.service_needed
+    into v_job
+    from public.jobs j
+    left join public.client_requests cr on cr.id = j.request_id
+   where j.id = p_job_id;
+
+  -- Caller resolved BEFORE the "does this job exist" answer leaves the
+  -- function, so a 'Not authorized' and a 'Job not found' cannot be used to
+  -- probe whether an id is real.
+  if v_job.id is null or v_job.contractor_id is distinct from auth.uid() then
+    raise exception 'Not authorized';
+  end if;
+
+  if v_job.client_id is null then
+    return jsonb_build_object('ok', false, 'reason',
+      'This job has no client account attached, so there is nobody to send it to.');
+  end if;
+
+  -- The server re-derives the balance. The browser is never asked how much is
+  -- owed — `jobBalanceDue()` exists to DISPLAY a number, not to assert one.
+  v_owed := round(coalesce(v_job.total_charged, 0) - coalesce(v_job.funded_amount, 0), 2);
+
+  -- This mirrors `jobAwaitingBalance()` and step 8's WHERE clause together. A
+  -- null `total_charged` means the job has not been charged yet, so there is no
+  -- balance to chase — not a zero balance. Those are different answers.
+  if v_job.total_charged is null then
+    return jsonb_build_object('ok', false, 'reason',
+      'This job has not been charged yet, so there is no balance to ask for.');
+  end if;
+  if v_job.payment_status <> 'held' then
+    return jsonb_build_object('ok', false, 'reason',
+      'This job''s payment is not being held right now, so no balance is outstanding.');
+  end if;
+  if coalesce(v_job.is_milestone, false) or v_job.prepayment_id is not null then
+    return jsonb_build_object('ok', false, 'reason',
+      'This job is paid in stages, so there is no single balance to collect.');
+  end if;
+  if v_job.price_change_pending is not null then
+    return jsonb_build_object('ok', false, 'reason',
+      'The client is still approving a price change. Asking for a balance now would quote the old amount.');
+  end if;
+  if v_owed <= 0.005 then
+    return jsonb_build_object('ok', false, 'reason',
+      'This job is paid in full — nothing is outstanding.');
+  end if;
+
+  -- ⚠️ THE LAST ROW OF STEP 8'S `WHERE`, AND THE ONE THE FIRST DRAFT MISSED.
+  -- `jobAwaitingBalance()` has no status test — that is correct for a DISPLAY
+  -- predicate, and the dashboard supplies the status by mounting the card only
+  -- inside `job.status === "pending_confirmation"`. A server function cannot
+  -- borrow a gate from the JSX that happens to call it, so without this an
+  -- in-progress 40/60 job (held, deposit in, balance outstanding — the normal
+  -- state of every job from the moment it is booked) could be used to dun the
+  -- client for the balance before the work was done.
+  --
+  -- Spelled as the completion stamp rather than as `status <> 'pending_confirmation'`
+  -- because it is the thing the refusal can NAME and the contractor can act on.
+  -- Same row set either way: the `payment_status = 'held'` test above already
+  -- excludes a confirmed job, which moves to 'released'.
+  if v_job.contractor_completed_at is null then
+    return jsonb_build_object('ok', false, 'reason',
+      'Mark the job complete first — then you can ask for the balance.');
+  end if;
+
+  -- Step 8's stage formula, verbatim. Stage 0 is "less than 24h since you
+  -- marked it complete", which the cron never emits. The null arm is dead by
+  -- the guard above and kept deliberately: if that guard is ever relaxed, this
+  -- returns 0 rather than NULL, and a NULL stage would build the key
+  -- 'balance_owed:<job>:' — which dedupes against nothing step 8 ever writes.
+  v_stage := case
+    when v_job.contractor_completed_at is null then 0
+    when now() >= v_job.contractor_completed_at + interval '7 days'   then 3
+    when now() >= v_job.contractor_completed_at + interval '3 days'   then 2
+    when now() >= v_job.contractor_completed_at + interval '24 hours' then 1
+    else 0 end;
+  v_kind := 'balance_owed:' || p_job_id || ':' || v_stage;
+
+  if exists (select 1 from public.reminder_log
+              where user_id = v_job.client_id and kind = v_kind) then
+    return jsonb_build_object('ok', false, 'already', true, 'owed', v_owed, 'reason',
+      'We already asked them for this. They''ll get another reminder on their own if it stays unpaid.');
+  end if;
+
+  v_service := coalesce(v_job.service_needed, 'job');
+
+  perform public.notify_user(v_job.client_id, 'balance_owed',
+    'Your pro is asking for the balance on your ' || v_service,
+    'Your pro has finished your ' || v_service || ' and there''s $'
+      || to_char(v_owed, 'FM999999990.00') || ' left to pay — you paid a deposit up front, '
+      || 'and this is the rest. Pay the balance from your dashboard, then confirm the work '
+      || 'so your pro gets paid.',
+    'https://freddyfixit.ca/client-dashboard?job=' || p_job_id, 'Pay the balance');
+
+  insert into public.reminder_log(user_id, kind)
+  values (v_job.client_id, v_kind)
+  on conflict do nothing;
+
+  return jsonb_build_object('ok', true, 'owed', v_owed);
+end; $function$;
 
 -- request_quote_revision(p_job_id uuid, p_amount numeric, p_reason text, p_labour numeric, p_parts numeric, p_callout numeric, p_subject_to_inspection boolean, p_price_low numeric, p_price_high numeric, p_used_base_price boolean)   grants: {=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
 CREATE OR REPLACE FUNCTION public.request_quote_revision(p_job_id uuid, p_amount numeric, p_reason text, p_labour numeric DEFAULT NULL::numeric, p_parts numeric DEFAULT NULL::numeric, p_callout numeric DEFAULT NULL::numeric, p_subject_to_inspection boolean DEFAULT false, p_price_low numeric DEFAULT NULL::numeric, p_price_high numeric DEFAULT NULL::numeric, p_used_base_price boolean DEFAULT false)
