@@ -15,6 +15,16 @@ type Note = {
   created_at: string;
 };
 
+// ⚠️ THIS IS THE ONLY READER OF `public.notifications` THAT ASKS "what should
+// this person see?", so it is the only one that filters `hidden_at is null`.
+// The other readers of that table ask "have we already said this?" — the
+// 7-day `owner_alert_is_new` heartbeat, the 15-minute `bid_message` bell
+// throttle, the 20-hour owner digest — and they must keep seeing a row the
+// user has tapped away, or the duplicate daily owner email closed on
+// 2026-12-08 comes straight back. A tap therefore HIDES, it does not delete;
+// the hard delete is `purge_old_notifications()` at 30 days, which is past
+// every one of those windows. See 20261222_notification_retention.sql.
+
 // Bell + unread badge shown in the top nav for signed-in users.
 // Reads the `notifications` table (RLS already scopes rows to the user).
 export default function NotificationBell({ userId, dashboardPath }: { userId: string; dashboardPath: string }) {
@@ -85,6 +95,7 @@ export default function NotificationBell({ userId, dashboardPath }: { userId: st
       .from("notifications")
       .select("*")
       .eq("user_id", userId)
+      .is("hidden_at", null)
       .order("created_at", { ascending: false })
       .limit(30);
     setNotes((data as Note[]) ?? []);
@@ -130,20 +141,38 @@ export default function NotificationBell({ userId, dashboardPath }: { userId: st
 
   const unread = notes.filter(n => !n.read_at).length;
 
-  const markAllRead = async () => {
-    const ids = notes.filter(n => !n.read_at).map(n => n.id);
+  // Was "Mark all read", and that stopped making sense the moment a tap
+  // cleared the row it lands on: marking read left every row in the list, and
+  // the only other way to empty the bell is to tap one — which navigates away,
+  // so you could clear exactly one notification per visit. Clearing is the
+  // same hide the tap does, minus the navigation.
+  const clearAll = async () => {
+    const ids = notes.map(n => n.id);
     if (!ids.length) return;
     const now = new Date().toISOString();
-    setNotes(prev => prev.map(n => (n.read_at ? n : { ...n, read_at: now })));
-    await supabase.from("notifications").update({ read_at: now }).in("id", ids);
+    const prior = notes;
+    setNotes([]);
+    const { error } = await supabase
+      .from("notifications")
+      .update({ hidden_at: now, read_at: now })
+      .in("id", ids);
+    if (error) setNotes(prior);
   };
 
   const openNote = async (n: Note) => {
-    if (!n.read_at) {
-      const now = new Date().toISOString();
-      setNotes(prev => prev.map(x => (x.id === n.id ? { ...x, read_at: now } : x)));
-      await supabase.from("notifications").update({ read_at: now }).eq("id", n.id);
-    }
+    // Pressing a notification clears it, as asked for. `read_at` is stamped in
+    // the same write: a hidden row is never shown again, so leaving it unread
+    // would only leave a stale "unread" behind for any future counter.
+    const now = new Date().toISOString();
+    setNotes(prev => prev.filter(x => x.id !== n.id));
+    const { error } = await supabase
+      .from("notifications")
+      .update({ hidden_at: now, read_at: n.read_at ?? now })
+      .eq("id", n.id);
+    // The row only left the local list; if the write didn't land, put it back
+    // rather than show an empty bell that the next poll will silently refill.
+    if (error) setNotes(prev => (prev.some(x => x.id === n.id) ? prev : [n, ...prev]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))));
     setOpen(false);
 
     // Where this notification actually lives — usually a tab (and sometimes a
@@ -224,12 +253,12 @@ export default function NotificationBell({ userId, dashboardPath }: { userId: st
             {/* Padded to a real tap target — it was ~15px tall, which is under
                 half the 44px minimum and easy to miss on a phone. The negative
                 margin keeps the header's visual height unchanged. */}
-            {unread > 0 && (
-              <button onClick={markAllRead} style={{
+            {notes.length > 0 && (
+              <button onClick={clearAll} style={{
                 background: "none", border: "none", color: "var(--ff-c10)", cursor: "pointer",
                 fontSize: ".78rem", fontWeight: 600, fontFamily: "'DM Sans', sans-serif",
                 padding: ".55rem .6rem", margin: "-.55rem -.6rem", minHeight: 44,
-              }}>Mark all read</button>
+              }}>Clear all</button>
             )}
           </div>
 

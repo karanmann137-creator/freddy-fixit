@@ -462,6 +462,19 @@ INVARIANTS = {
     # MIN_COUNTS below carries the count. See the ClientDashboard entry.
     "src/components/ContractPanel.tsx": ['ensureTermsAccepted("sign-contract")'],
     "src/main.tsx": ["initAnalytics"],
+    # 2026-12-22. A FILTER, not a mount, and it earns its place the same way the
+    # ChatWidget declaration does: its absence is invisible everywhere except in
+    # front of the user.
+    #
+    # Pressing a notification hides it (`hidden_at`) rather than deleting it,
+    # because the same table is the dedupe ledger for the 7-day owner heartbeat,
+    # the 15-minute bid_message throttle and the 20-hour digest -- so the rows
+    # stay, and this one filter is the ONLY thing standing between the owner and
+    # a bell that refills itself with everything he has ever cleared. Drop it
+    # and the query is still valid, typecheck is clean, the build is clean, and
+    # the symptom is "clearing a notification does nothing", which reads as the
+    # feature never having shipped.
+    "src/components/NotificationBell.tsx": ['.is("hidden_at", null)'],
     # 2026-11-08. NOT a mount -- a POSITIONING declaration, and the first entry
     # in this table that is one. It earns its place by the membership test
     # rather than by shape: its absence is invisible at build time and loud at

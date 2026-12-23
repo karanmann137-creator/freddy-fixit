@@ -32,6 +32,24 @@ Two things that were being lost with it, and one that wasn't. `notify_user` carr
 
 The direct post was also **invisible to `outbound_paused()`**. The webhook honours the pause through its trigger `WHEN` clause, but a raw `net.http_post` in a function body answers to nothing — so while the site sat in `waitlist`, the *only* mail going out for those thirteen types was the thin duplicate, and it was going out precisely when the pause said nothing should. A new `net.http_post` in a function body is a pause bypass unless the function calls `outbound_paused()` itself.
 
+## Retention — the bell clears, the ledger doesn't (2026-12-22)
+
+The owner asked for two things: a notification should disappear when he presses it, and old ones should age out by themselves. `20261222_notification_retention.sql` is the answer, and the reason it is not a DELETE policy is the whole point of the write-up.
+
+**`public.notifications` is not only the bell's backing list. It is the only dedupe ledger three emitters have**, and all three ask the same question of it — *have we already said this?* — by looking for a matching row:
+
+- `owner_alert_is_new(user, type, body, 7 days)`, added 20261208 because the owner got the byte-identical `health_alert` and `owner_digest` email every day for fourteen days and asked twice for it to stop.
+- the `bid_message` bell throttle, one per recipient per 15 minutes.
+- `owner_daily_digest_cron`, one `owner_digest` per 20 hours.
+
+So the row the user is pressing is load-bearing for something they cannot see, and **a tap that hard-deleted it would have reopened that duplicate-email complaint two weeks after it closed** — the admin is both the person doing the tapping and the only recipient of those two types. The row is therefore **hidden, not destroyed**: `hidden_at` takes it out of the bell immediately and permanently, which is indistinguishable from deletion from the outside and is what was actually asked for, while the throttles keep reading exactly what they always read. The hard delete still happens, in `purge_old_notifications()` at 30 days — **chosen so it clears every window above by a wide margin, not for tidiness.** Lowering it under 7 days would make the purge itself a duplicate-email emitter; a future throttle wanting a longer window moves this interval first. Read-vs-unread is deliberately not a factor: a month-old unread notification is not going to be read, and keeping it only means the badge counts something already ignored. Scheduled `41 4 * * *`, beside `prune-rate-limits`, and not on `set_platform_mode`'s quiet list because it sends nothing (the webhook is `AFTER INSERT` only, so a delete emails nobody).
+
+**The consequence to carry forward: a reader of `public.notifications` answering "what should this person see?" must filter `hidden_at is null`; a reader answering "have we already said this?" must NOT.** `NotificationBell` is the only reader in the first category today, and that one filter is needled in `tools/check_mounts.py` — drop it and the query is still valid, typecheck is clean, and the bell silently refills with everything the owner has cleared.
+
+**No new RLS policy.** The existing `Users update own notifications` (UPDATE, `user_id = auth.uid()` on both using and check) already lets a client stamp `hidden_at` on its own rows, exactly as it already lets it stamp `read_at`. A DELETE policy would widen the table's write surface for no behaviour we need.
+
+"Mark all read" became **"Clear all"** in the same pass, and that was forced rather than chosen: once a tap clears the row it lands on, a tap is also a *navigation*, so the only way to empty the bell would have been one notification per visit.
+
 ## Routing
 `src/lib/notificationRoutes.ts` — `noteTarget(type, jobId, dashboardPath)` → `{path, tab?, jobId?}`. `PAGE_BY_TYPE` handles dedicated pages (`contractor_guide → /contractor-guide`); then a per-role map resolves the tab (~42 types enumerated by regexing `pg_proc.prosrc` for `_notify`/`notify_user`). **Unknown types fall back to the dashboard root**, so a new type can never break navigation.
 

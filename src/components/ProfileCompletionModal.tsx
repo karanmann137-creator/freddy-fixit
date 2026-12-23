@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ensureUiStyles } from "./ui/uiStyles";
 import { DASH_NAV_EVENT } from "@/lib/notificationRoutes";
 import { credentialsOwed, credentialsLabel } from "@/pages/contractor/shared";
+import { getDismissals, dismiss } from "@/lib/dismissals";
 
 // Shows ONCE per browser if a contractor still has unfinished profile info:
 // payouts (Stripe), licence & insurance, company name. Carries the escrow
@@ -13,7 +14,14 @@ import { credentialsOwed, credentialsLabel } from "@/pages/contractor/shared";
 // on the Requests tab already lists, with a button that works. Two surfaces
 // stating one fact is the clutter the owner reported; the banner is the one
 // that survives because it sits next to the work rather than in front of it.
-const SEEN_KEY = "ff_profile_complete_prompt_v1";
+//
+// 2026-12-22: "seen" moved off localStorage onto public.ui_dismissals, because
+// browser storage is per-BROWSER — closing this on a laptop did nothing for the
+// same contractor's phone, and clearing site data brought it back. The owner
+// asked for X to mean gone, so it is recorded against the account. One
+// consequence, accepted: a contractor who already dismissed it in this browser
+// sees it once more, since the old flag was never on the server to migrate.
+const PREFIX = "profile_modal:";
 
 type Item = { key: string; label: string; detail: string };
 
@@ -64,16 +72,42 @@ export default function ProfileCompletionModal({
     return list;
   }, [ready, contractor]);
 
+  // The key names the GAPS this popup is about, so closing it settles those
+  // items and nothing else — a brand-new gap can still raise it once.
+  const gapKey = useMemo(() => PREFIX + items.map(i => i.key).sort().join(","), [items]);
+
   useEffect(() => {
     if (!ready || items.length === 0) return;
-    try { if (localStorage.getItem(SEEN_KEY)) return; } catch { /* storage can be unavailable (private mode); best effort */ }
-    setOpen(true);
-    try { localStorage.setItem(SEEN_KEY, "1"); } catch { /* storage can be unavailable (private mode); best effort */ } // mark seen so it never re-pops
-  }, [ready, items.length]);
+    let dead = false;
+    // `contractors.id` IS the user id.
+    getDismissals(contractor?.id).then(d => {
+      if (dead) return;
+      // Match by SUPERSET, not by equality. The key carries the gap set, so
+      // fixing one of three items changes it — and an exact-match test would
+      // then re-pop the modal to repeat two things the contractor has already
+      // waved off. A dismissal that covered a larger set covers this one.
+      // (A failed read reports no keys, so the popup SHOWS — the governing
+      // rule in lib/dismissals.ts, and the safe direction here too.)
+      const covered = d.keys.some(k => {
+        if (!k.startsWith(PREFIX)) return false;
+        const had = new Set(k.slice(PREFIX.length).split(","));
+        return items.every(i => had.has(i.key));
+      });
+      if (!covered) setOpen(true);
+    });
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, contractor?.id, gapKey]);
 
   if (!open) return null;
 
-  const close = () => setOpen(false);
+  // Every way out of this modal runs through here — the ×, the scrim, "I'll do
+  // it later" and the primary button — so recording the dismissal here is what
+  // makes "if they x them then dont show up again" true of all four.
+  const close = () => {
+    setOpen(false);
+    dismiss(contractor?.id, gapKey);
+  };
   // ⚠️ This used to `setLocation("/contractor-dashboard")`, and the client half
   // `setLocation("/client-dashboard")` — the path the person is ALREADY on,
   // because this modal only ever renders from inside a dashboard. wouter no-ops
